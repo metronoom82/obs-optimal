@@ -1,67 +1,64 @@
 """
 Systeemscanner voor OBS 4K Optimizer.
 
-Scant hardware (CPU, GPU, RAM), besturingssysteem, beschikbare encoders
-en OBS-installatie om een volledig systeemprofiel op te bouwen.
+Scant hardware (CPU, GPU, RAM), besturingssysteem, OBS-installatie en config-map,
+en bepaalt welke echte OBS video-encoders logischerwijs beschikbaar zijn.
+
+Belangrijke ontwerpprincipes:
+- Geen fake data of harde hardware-aannames; resultaten zijn altijd JSON-serialiseerbaar.
+- `dxdiag` draait alleen op Windows en maximaal 1 keer per proces (gecachet).
+- GPU's worden 1x per full_system_scan() opgehaald en doorgegeven aan afhankelijke stappen.
+- Encoder-detectie combineert GPU-model/vendor (AV1 NVENC uitsluitend RTX 40xx/50xx),
+  OBS plugin-DLL's (indien `obs-plugins/64bit` bestaat) en encoders die al in echte
+  OBS-profielen (`basic.ini` RecEncoder) zijn ingesteld, plus `x264` als CPU-fallback.
 """
 
 import os
-import re
 import platform
-import subprocess
+import re
+import tempfile
+import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import psutil
 
-from constants import (
-    EncoderType,
-    ProfileLevel,
+from .constants import (
+    INTEL_GPU_PROFILES,
     NVIDIA_GPU_PROFILES,
     AMD_GPU_PROFILES,
-    INTEL_GPU_PROFILES,
-    MIN_RAM_GB,
-    ErrorCode,
+    OBS_BASIC_DIR,
+    OBS_BASIC_INI,
+    OBS_ENCODER_TO_TYPE,
+    EncoderType,
+    ProfileLevel,
 )
-from logger import get_logger
-from utils import (
-    safe_subprocess_run,
-    find_obs_executable,
-    get_obs_config_dir,
-    find_ffmpeg,
-)
+from .logger import get_logger
+from . import utils
+from .utils import ObsIni
 
 logger = get_logger()
 
+_IS_WINDOWS = (os.name == "nt")
+_DXDIAG_CACHE: Optional[List[Dict[str, Any]]] = None
 
-def get_cpu_info() -> Dict:
-    """
-    Verkrijg CPU-informatie.
-    
-    Returns:
-        Dictionary met:
-            - name: CPU-modelnaam
-            - physical_cores: Aantal fysieke cores
-            - logical_cores: Aantal logische cores (threads)
-            - architecture: Architectuur (x86_64, AMD64, etc.)
-            - frequency_mhz: Huidige frequentie in MHz
-            - max_frequency_mhz: Maximale frequentie in MHz
-    """
+
+def get_cpu_info() -> Dict[str, Any]:
     try:
         cpu_freq = psutil.cpu_freq()
-        info = {
-            "name": platform.processor() or "Onbekend",
-            "physical_cores": psutil.cpu_count(logical=False) or 0,
-            "logical_cores": psutil.cpu_count(logical=True) or 0,
+        info: Dict[str, Any] = {
+            "name": platform.processor() or platform.machine() or "Onbekend",
+            "physical_cores": int(psutil.cpu_count(logical=False) or 0),
+            "logical_cores": int(psutil.cpu_count(logical=True) or 0),
             "architecture": platform.machine(),
             "frequency_mhz": round(cpu_freq.current, 0) if cpu_freq else 0,
             "max_frequency_mhz": round(cpu_freq.max, 0) if cpu_freq else 0,
         }
-        
-        # Probeer gedetailleerdere CPU-naam te krijgen via WMI op Windows
-        if os.name == "nt":
+
+        if _IS_WINDOWS:
             try:
                 import wmi
+
                 c = wmi.WMI()
                 for processor in c.Win32_Processor():
                     info["name"] = processor.Name.strip()
@@ -69,16 +66,11 @@ def get_cpu_info() -> Dict:
             except ImportError:
                 logger.debug("wmi module niet beschikbaar voor gedetailleerde CPU-info")
             except Exception as e:
-                logger.debug(f"WMI CPU-detectie mislukt: {e}")
-        
-        logger.info(
-            f"CPU gedetecteerd: {info['name']} "
-            f"({info['physical_cores']} cores, {info['logical_cores']} threads)"
-        )
+                logger.debug("WMI CPU-detectie mislukt: %s", e)
+
         return info
-        
     except Exception as e:
-        logger.error(f"CPU-detectie mislukt: {e}")
+        logger.error("CPU-detectie mislukt: %s", e)
         return {
             "name": "Onbekend",
             "physical_cores": 0,
@@ -89,655 +81,612 @@ def get_cpu_info() -> Dict:
         }
 
 
-def get_ram_info() -> Dict:
-    """
-    Verkrijg RAM-informatie.
-    
-    Returns:
-        Dictionary met:
-            - total_gb: Totaal RAM in GB
-            - available_gb: Beschikbaar RAM in GB
-            - used_gb: Gebruikt RAM in GB
-            - used_percent: Gebruikspercentage
-    """
+def get_ram_info() -> Dict[str, Any]:
     try:
         mem = psutil.virtual_memory()
-        info = {
+        return {
             "total_gb": round(mem.total / (1024**3), 1),
             "available_gb": round(mem.available / (1024**3), 1),
             "used_gb": round(mem.used / (1024**3), 1),
-            "used_percent": mem.percent,
+            "used_percent": float(mem.percent),
         }
-        logger.info(
-            f"RAM gedetecteerd: {info['total_gb']} GB "
-            f"({info['available_gb']} GB vrij)"
-        )
-        return info
     except Exception as e:
-        logger.error(f"RAM-detectie mislukt: {e}")
-        return {
-            "total_gb": 0,
-            "available_gb": 0,
-            "used_gb": 0,
-            "used_percent": 0,
-        }
-
-
-def get_gpu_info() -> List[Dict]:
-    """
-    Verkrijg GPU-informatie.
-    
-    Probeert meerdere detectiemethoden:
-    1. GPUtil voor NVIDIA GPU's
-    2. WMI Win32_VideoController voor alle GPU's
-    3. DirectX diagnose tool als fallback
-    
-    Returns:
-        Lijst van GPU-dictionaries met:
-            - name: GPU-modelnaam
-            - vendor: Fabrikant (NVIDIA, AMD, INTEL)
-            - vram_mb: VRAM in MB
-            - driver_version: Driver-versie
-            - load_percent: Huidige belasting
-    """
-    gpus = []
-    
-    # Methode 1: GPUtil voor NVIDIA GPU's
-    try:
-        import GPUtil
-        gputil_gpus = GPUtil.getGPUs()
-        for gpu in gputil_gpus:
-            gpus.append({
-                "name": gpu.name,
-                "vendor": _detect_vendor(gpu.name),
-                "vram_mb": int(gpu.memoryTotal),
-                "driver_version": str(gpu.driver),
-                "load_percent": round(gpu.load * 100, 1),
-                "source": "GPUtil",
-            })
-            logger.info(
-                f"GPU (GPUtil): {gpu.name}, "
-                f"VRAM: {gpu.memoryTotal}MB, "
-                f"Load: {gpu.load*100:.1f}%"
-            )
-    except ImportError:
-        logger.debug("GPUtil niet geïnstalleerd, sla methode 1 over")
-    except Exception as e:
-        logger.debug(f"GPUtil GPU-detectie mislukt: {e}")
-    
-    # Methode 2: WMI voor alle GPU's
-    if not gpus and os.name == "nt":
-        try:
-            import wmi
-            c = wmi.WMI()
-            for controller in c.Win32_VideoController():
-                # Sla Microsoft Basic Display Adapter over
-                if "basic" in controller.Name.lower():
-                    continue
-                    
-                vram_mb = 0
-                if controller.AdapterRAM:
-                    vram_mb = int(controller.AdapterRAM) // (1024 * 1024)
-                
-                gpus.append({
-                    "name": controller.Name,
-                    "vendor": _detect_vendor(controller.Name),
-                    "vram_mb": vram_mb,
-                    "driver_version": controller.DriverVersion or "Onbekend",
-                    "load_percent": 0.0,
-                    "source": "WMI",
-                })
-                logger.info(
-                    f"GPU (WMI): {controller.Name}, "
-                    f"VRAM: {vram_mb}MB"
-                )
-        except ImportError:
-            logger.debug("wmi niet geïnstalleerd, sla methode 2 over")
-        except Exception as e:
-            logger.debug(f"WMI GPU-detectie mislukt: {e}")
-    
-    # Methode 3: dxdiag als fallback
-    if not gpus:
-        try:
-            dxdiag_gpus = _get_gpu_from_dxdiag()
-            gpus.extend(dxdiag_gpus)
-        except Exception as e:
-            logger.debug(f"dxdiag GPU-detectie mislukt: {e}")
-    
-    # Filter uit geïntegreerde GPU's als er ook een discrete GPU is
-    gpus = _filter_integrated_gpus(gpus)
-    
-    if not gpus:
-        logger.warning(ErrorCode.NO_GPU_DETECTED)
-    
-    return gpus
+        logger.error("RAM-detectie mislukt: %s", e)
+        return {"total_gb": 0.0, "available_gb": 0.0, "used_gb": 0.0, "used_percent": 0.0}
 
 
 def _detect_vendor(gpu_name: str) -> str:
-    """
-    Detecteer GPU-vendor op basis van naam.
-    
-    Args:
-        gpu_name: GPU-modelnaam
-        
-    Returns:
-        Vendor-naam: NVIDIA, AMD, INTEL, of UNKNOWN
-    """
-    name_lower = gpu_name.lower()
-    
-    if any(kw in name_lower for kw in ["nvidia", "geforce", "rtx", "gtx", "quadro"]):
+    """Bepaal vendor van een GPU-naam met woordgrenzen (geen 'xe' substring valse matches)."""
+    lower = (gpu_name or "").lower()
+
+    if (
+        "nvidia" in lower
+        or "geforce" in lower
+        or "quadro" in lower
+        or re.search(r"\b(?:rtx|gtx)\s*\d", lower)
+    ):
         return "NVIDIA"
-    elif any(kw in name_lower for kw in ["amd", "radeon", "rx ", "vega", "firepro"]):
+
+    if (
+        "amd" in lower
+        or "radeon" in lower
+        or "vega" in lower
+        or "firepro" in lower
+        or "instinct" in lower
+        or re.search(r"\brx\s*\d", lower)
+    ):
         return "AMD"
-    elif any(kw in name_lower for kw in ["intel", "uhd", "iris", "hd ", "arc", "xe"]):
+
+    if (
+        "intel" in lower
+        or "uhd" in lower
+        or "iris" in lower
+        or "arc(tm)" in lower
+        or ("arc" in lower and re.search(r"\barc\s+[ab]\d{3}\b", lower))
+        or re.search(r"\bhd\s*[2-7]\d{3}\b", lower)
+    ):
         return "INTEL"
-    else:
-        return "UNKNOWN"
+
+    return "UNKNOWN"
 
 
-def _get_gpu_from_dxdiag() -> List[Dict]:
-    """
-    Haal GPU-informatie op via dxdiag.
-    
-    Returns:
-        Lijst van GPU-dictionaries
-    """
-    gpus = []
-    
+def _get_gpu_from_dxdiag() -> List[Dict[str, Any]]:
+    """Haal GPU-informatie uit dxdiag (/t tekst-export). Alleen Windows, max 1x per proces."""
+    global _DXDIAG_CACHE
+    if _DXDIAG_CACHE is not None:
+        return list(_DXDIAG_CACHE)
+    if not _IS_WINDOWS:
+        _DXDIAG_CACHE = []
+        return []
+
+    gpus: List[Dict[str, Any]] = []
+    temp_dir = Path(os.environ.get("TEMP") or tempfile.gettempdir())
+    temp_file = temp_dir / "dxdiag_obs4k_optimizer.txt"
     try:
-        # Export dxdiag naar XML
-        temp_file = Path(os.environ.get("TEMP", ".")) / "dxdiag_obs_optimizer.xml"
-        result = safe_subprocess_run(
-            ["dxdiag", "/t", str(temp_file)],
-            timeout=30,
-        )
-        
-        # Wacht tot bestand geschreven is
-        import time
-        for _ in range(10):
-            if temp_file.exists():
-                break
-            time.sleep(1)
-        
+        temp_file.unlink(missing_ok=True)
+        utils.safe_subprocess_run(["dxdiag", "/t", str(temp_file)], timeout=25)
+
+        deadline = time.monotonic() + 10.0
+        while not temp_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.5)
+
         if temp_file.exists():
-            content = temp_file.read_text(encoding="utf-8", errors="ignore")
-            
-            # Parse display devices
-            gpu_pattern = re.compile(
-                r"Card name:\s*(.+?)(?:\r?\n|\r)"
-                r".*?"
-                r"Dedicated Memory:\s*(\d+)\s*MB",
-                re.IGNORECASE | re.DOTALL,
-            )
-            
-            for match in gpu_pattern.finditer(content):
-                name = match.group(1).strip()
-                vram = int(match.group(2)) if match.group(2) else 0
-                
-                if "basic" not in name.lower():
-                    gpus.append({
-                        "name": name,
-                        "vendor": _detect_vendor(name),
-                        "vram_mb": vram,
-                        "driver_version": "Onbekend",
-                        "load_percent": 0.0,
-                        "source": "dxdiag",
-                    })
-            
-            # Opruimen
-            temp_file.unlink(missing_ok=True)
-    
-    except Exception as e:
-        logger.debug(f"dxdiag parsing mislukt: {e}")
-    
-    return gpus
+            raw = temp_file.read_bytes()
+            if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+                content = raw.decode("utf-16", errors="ignore")
+            else:
+                content = raw.decode("utf-8", errors="ignore")
 
-
-def _filter_integrated_gpus(gpus: List[Dict]) -> List[Dict]:
-    """
-    Filter geïntegreerde GPU's als er een discrete GPU beschikbaar is.
-    
-    Args:
-        gpus: Lijst van gedetecteerde GPU's
-        
-    Returns:
-        Gefilterde lijst van GPU's
-    """
-    discrete = [g for g in gpus if g["vram_mb"] >= 2048]
-    
-    if discrete:
-        # Houd alleen discrete GPU's
-        return discrete
-    
-    # Anders, geef alles terug (iGPU of onbekend)
-    return gpus
-
-
-def get_os_info() -> Dict:
-    """
-    Verkrijg besturingssysteem-informatie.
-    
-    Returns:
-        Dictionary met:
-            - name: OS-naam
-            - version: OS-versie
-            - build: Build-nummer
-            - platform: Platform (Windows/Linux/macOS)
-            - is_64bit: Of het 64-bit OS is
-    """
-    try:
-        info = {
-            "name": platform.system(),
-            "version": platform.version(),
-            "build": platform.win32_ver()[1] if os.name == "nt" else "",
-            "platform": platform.platform(),
-            "is_64bit": platform.machine().endswith("64"),
-        }
-        
-        # Gedetailleerde Windows-info
-        if os.name == "nt":
+            # Splits per 'Card name:' blok; neem blok tot volgende 'Card name:'
+            blocks = re.split(r"Card name:\s*", content)[1:]
+            for block in blocks:
+                lines = block.splitlines()
+                name = lines[0].strip() if lines else ""
+                if not name or "microsoft basic display adapter" in name.lower():
+                    continue
+                m = re.search(r"Dedicated Memory:\s*(\d+)\s*MB", block, re.IGNORECASE)
+                vram = int(m.group(1)) if m else 0
+                gpus.append({
+                    "name": name,
+                    "vendor": _detect_vendor(name),
+                    "vram_mb": vram,
+                    "driver_version": "Onbekend",
+                    "load_percent": 0.0,
+                    "source": "dxdiag",
+                })
             try:
-                import wmi
-                c = wmi.WMI()
-                os_info = c.Win32_OperatingSystem()[0]
-                info["name"] = os_info.Caption.strip()
-                info["version"] = os_info.Version
-                info["build"] = os_info.BuildNumber
-            except Exception:
+                temp_file.unlink(missing_ok=True)
+            except OSError:
                 pass
-        
-        logger.info(
-            f"OS gedetecteerd: {info['name']} "
-            f"(Build {info['build']})"
-        )
-        return info
-        
     except Exception as e:
-        logger.error(f"OS-detectie mislukt: {e}")
-        return {
-            "name": "Onbekend",
-            "version": "",
-            "build": "",
-            "platform": platform.platform(),
-            "is_64bit": False,
-        }
+        logger.debug("dxdiag GPU-detectie mislukt (max 1 poging): %s", e)
+
+    _DXDIAG_CACHE = list(gpus)
+    return list(gpus)
 
 
-def get_available_encoders() -> List[str]:
-    """
-    Detecteer beschikbare video-encoders.
-    
-    Probeert meerdere detectiemethoden:
-    1. ffmpeg -encoders
-    2. OBS logs
-    3. Registry scan
-    
-    Returns:
-        Lijst van beschikbare encoder-namen
-    """
-    encoders = []
-    
-    # Methode 1: Via ffmpeg
-    ffmpeg_path = find_ffmpeg()
-    if ffmpeg_path:
-        try:
-            result = safe_subprocess_run(
-                [str(ffmpeg_path), "-encoders"],
-                timeout=15,
-                capture_output=True,
-                text=True,
-            )
-            
-            encoder_map = {
-                "h264_nvenc": "nvenc_h264",
-                "hevc_nvenc": "nvenc_hevc",
-                "av1_nvenc": "nvenc_av1",
-                "h264_amf": "amf_h264",
-                "hevc_amf": "amf_hevc",
-                "h264_qsv": "qsv_h264",
-                "hevc_qsv": "qsv_hevc",
-                "av1_qsv": "qsv_av1",
-                "libx264": "x264",
-                "libx265": "x265",
-                "libsvtav1": "svt_av1",
-            }
-            
-            for ffmpeg_name, our_name in encoder_map.items():
-                if ffmpeg_name.lower() in result.stdout.lower():
-                    encoders.append(our_name)
-                    logger.info(f"Encoder gedetecteerd via ffmpeg: {our_name}")
-            
-        except Exception as e:
-            logger.debug(f"ffmpeg encoder-detectie mislukt: {e}")
-    else:
-        logger.debug("ffmpeg niet gevonden, sla methode 1 over")
-    
-    # Methode 2: Via encoder-DLL's op het systeem
-    if not encoders:
-        try:
-            dll_encoders = _detect_encoders_from_dlls()
-            for enc in dll_encoders:
-                if enc not in encoders:
-                    encoders.append(enc)
-        except Exception as e:
-            logger.debug(f"DLL encoder-detectie mislukt: {e}")
-    
-    # Methode 3: Op basis van gedetecteerde GPU
-    if not encoders:
-        gpus = get_gpu_info()
-        if gpus:
-            for gpu in gpus:
-                vendor = gpu["vendor"]
-                if vendor == "NVIDIA":
-                    encoders.append("nvenc_h264")
-                    if gpu["vram_mb"] >= 8000:
-                        encoders.append("nvenc_hevc")
-                elif vendor == "AMD":
-                    encoders.append("amf_h264")
-                elif vendor == "INTEL":
-                    encoders.append("qsv_h264")
-        
-        # x264 is altijd beschikbaar als fallback
-        encoders.append("x264")
-    
-    if not encoders:
-        logger.warning("Geen encoders gedetecteerd, fallback naar x264")
-        encoders.append("x264")
-    
-    logger.info(f"Beschikbare encoders: {', '.join(encoders)}")
-    return encoders
+def _is_integrated_gpu(gpu: Dict[str, Any]) -> bool:
+    name_l = str(gpu.get("name", "")).lower()
+    vendor = str(gpu.get("vendor", "")).upper()
+
+    if vendor == "INTEL":
+        # Discrete Intel Arc kaarten hebben een modelnummer zoals Arc A750/A770/B580;
+        # 'Intel(R) Arc(TM) Graphics' zonder model is de geintegreerde GPU.
+        if re.search(r"arc\s+[ab]\d{3}\b", name_l):
+            return False
+        return True
+    if vendor == "AMD":
+        return "radeon(tm) graphics" in name_l or name_l.endswith("radeon graphics")
+    if vendor == "UNKNOWN":
+        return "uhd" in name_l or "igpu" in name_l
+    return False
 
 
-def _detect_encoders_from_dlls() -> List[str]:
-    """
-    Detecteer encoders door te zoeken naar encoder-DLL's.
-    
-    Returns:
-        Lijst van gevonden encoders
-    """
-    encoders = []
-    
-    if os.name != "nt":
-        return encoders
-    
-    # Mogelijke locaties voor encoder-DLL's
-    search_paths = [
-        Path(os.environ.get("SYSTEMROOT", "C:\\Windows")) / "System32",
-        Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "obs-studio" / "bin" / "64bit",
-        Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "NVIDIA Corporation" / "NVENC",
-    ]
-    
-    dll_patterns = {
-        "nvenc*.dll": ["nvenc_h264", "nvenc_hevc"],
-        "amf*.dll": ["amf_h264"],
-        "mfx*.dll": ["qsv_h264"],
-    }
-    
-    for search_path in search_paths:
-        if not search_path.exists():
-            continue
-        
-        try:
-            for dll_pattern, encoder_list in dll_patterns.items():
-                # Gebruik glob-patroon
-                import fnmatch
-                for file in search_path.iterdir():
-                    if fnmatch.fnmatch(file.name.lower(), dll_pattern.lower()):
-                        for enc in encoder_list:
-                            if enc not in encoders:
-                                encoders.append(enc)
-                                logger.debug(f"Encoder DLL gevonden: {file.name} -> {enc}")
-        except PermissionError:
-            continue
-    
-    return encoders
+def _filter_integrated_gpus(gpus: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Filter geintegreerde GPU's uit als er ook een discrete GPU is (op type, niet op VRAM)."""
+    if not gpus:
+        return []
+    discrete = [g for g in gpus if not _is_integrated_gpu(g)]
+    return discrete if discrete else list(gpus)
 
 
-def get_codec_support() -> Dict:
-    """
-    Controleer codec-ondersteuning (H.264, HEVC, AV1).
-    
-    Returns:
-        Dictionary met decode/encode ondersteuning per codec
-    """
-    codecs = {
-        "h264": {"decode": False, "encode": False},
-        "hevc": {"decode": False, "encode": False},
-        "av1": {"decode": False, "encode": False},
-    }
-    
-    # Check via beschikbare encoders
-    encoders = get_available_encoders()
-    
-    for enc in encoders:
-        if "h264" in enc or "nvenc" in enc:
-            codecs["h264"]["encode"] = True
-        if "hevc" in enc:
-            codecs["hevc"]["encode"] = True
-        if "av1" in enc:
-            codecs["av1"]["encode"] = True
-    
-    # Decode-ondersteuning is meestal breder dan encode
-    # Als er hardware encoding is, is decoding ook beschikbaar
-    if any("nvenc" in e for e in encoders):
-        codecs["h264"]["decode"] = True
-        codecs["hevc"]["decode"] = True
-    if any("amf" in e for e in encoders):
-        codecs["h264"]["decode"] = True
-    if any("qsv" in e for e in encoders):
-        codecs["h264"]["decode"] = True
-        codecs["hevc"]["decode"] = True
-    
-    # Software decoders zijn altijd beschikbaar
-    codecs["h264"]["decode"] = True
-    
-    logger.info(
-        f"Codec ondersteuning: H.264(encode={'ja' if codecs['h264']['encode'] else 'nee'}), "
-        f"HEVC(encode={'ja' if codecs['hevc']['encode'] else 'nee'}), "
-        f"AV1(encode={'ja' if codecs['av1']['encode'] else 'nee'})"
-    )
-    
-    return codecs
+def get_gpu_info() -> List[Dict[str, Any]]:
+    """Verzamel GPU's via (optioneel) GPUtil, WMI en als laatste fallback dxdiag (Windows)."""
+    collected: List[Dict[str, Any]] = []
 
-
-def detect_obs_installation() -> Optional[Path]:
-    """
-    Detecteer OBS Studio installatie.
-    
-    Returns:
-        Pad naar OBS-installatiemap of None
-    """
-    obs_exe = find_obs_executable()
-    if obs_exe:
-        # Ga naar de installatiemap (boven bin/)
-        install_dir = obs_exe.parent.parent
-        logger.info(f"OBS installatie gevonden: {install_dir}")
-        return install_dir
-    
-    logger.warning(ErrorCode.OBS_NOT_FOUND)
-    return None
-
-
-def get_obs_version(obs_path: Optional[Path] = None) -> Optional[str]:
-    """
-    Verkrijg OBS Studio versie.
-    
-    Args:
-        obs_path: Pad naar OBS-installatiemap
-        
-    Returns:
-        OBS versie-string of None
-    """
-    if obs_path is None:
-        obs_path = detect_obs_installation()
-    
-    if obs_path is None:
-        return None
-    
-    # Probeer versie uit executable te halen op Windows
-    if os.name == "nt":
-        try:
-            import win32api
-            exe_path = obs_path / "bin" / "obs64.exe"
-            if not exe_path.exists():
-                exe_path = obs_path / "bin" / "obs32.exe"
-            
-            if exe_path.exists():
-                info = win32api.GetFileVersionInfo(str(exe_path), "\\")
-                ms = info["FileVersionMS"]
-                ls = info["FileVersionLS"]
-                version = f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}"
-                logger.info(f"OBS versie: {version}")
-                return version
-        except ImportError:
-            logger.debug("win32api niet beschikbaar voor versie-detectie")
-        except Exception as e:
-            logger.debug(f"Versie-detectie uit executable mislukt: {e}")
-    
-    # Check OBS-configuratie voor versie-info
+    # 1. GPUtil is optioneel (alleen gebruikt als de gebruiker het al geinstalleerd heeft).
     try:
-        config_dir = get_obs_config_dir()
-        global_ini = config_dir / "global.ini"
-        if global_ini.exists():
-            import configparser
-            config = configparser.ConfigParser()
-            config.read(global_ini)
-            if "General" in config and "Version" in config["General"]:
-                version = config["General"]["Version"]
-                logger.info(f"OBS versie (uit config): {version}")
-                return version
+        import GPUtil  # type: ignore
+
+        for gpu in GPUtil.getGPUs():
+            name = str(gpu.name)
+            collected.append({
+                "name": name,
+                "vendor": _detect_vendor(name),
+                "vram_mb": int(getattr(gpu, "memoryTotal", 0) or 0),
+                "driver_version": str(getattr(gpu, "driver", "Onbekend") or "Onbekend"),
+                "load_percent": round(float(getattr(gpu, "load", 0.0) or 0.0) * 100, 1),
+                "source": "GPUtil",
+            })
+    except ImportError:
+        pass
     except Exception as e:
-        logger.debug(f"Versie uit config mislukt: {e}")
-    
+        logger.debug("GPUtil GPU-detectie mislukt: %s", e)
+
+    # 2. WMI (alleen op Windows)
+    if _IS_WINDOWS:
+        try:
+            import wmi  # type: ignore
+
+            c = wmi.WMI()
+            for controller in c.Win32_VideoController():
+                name = str(controller.Name or "").strip()
+                if not name or "microsoft basic display" in name.lower():
+                    continue
+                vram_mb = 0
+                adapter_ram = getattr(controller, "AdapterRAM", None)
+                if adapter_ram:
+                    # AdapterRAM is een 32-bit signed/unsigned veld dat bij >4GB kan overstromen;
+                    # behoud de waarde zoals gemeld, maar filter er later NIET op om iGPU te wissen.
+                    raw_ram = int(adapter_ram)
+                    if raw_ram > 0 and raw_ram <= 512 * 1024**3:
+                        vram_mb = raw_ram // (1024 * 1024)
+
+                vendor = _detect_vendor(name)
+                # Bestaande GPUtil entry voorzien van model-/driver-aanvulling of samenvoegen
+                matched = False
+                for entry in collected:
+                    if entry["name"].lower() == name.lower() or (
+                        vendor != "UNKNOWN"
+                        and entry["vendor"] == vendor
+                        and _model_token(entry["name"]) == _model_token(name)
+                        and _model_token(name) is not None
+                    ):
+                        if not entry.get("vram_mb") and vram_mb:
+                            entry["vram_mb"] = vram_mb
+                        drv = getattr(controller, "DriverVersion", None)
+                        if drv and entry.get("driver_version") in ("", "Onbekend", None):
+                            entry["driver_version"] = str(drv)
+                        matched = True
+                        break
+                if not matched:
+                    collected.append({
+                        "name": name,
+                        "vendor": vendor,
+                        "vram_mb": vram_mb,
+                        "driver_version": str(getattr(controller, "DriverVersion", None) or "Onbekend"),
+                        "load_percent": 0.0,
+                        "source": "WMI",
+                    })
+        except ImportError:
+            logger.debug("wmi niet geinstalleerd, sla WMI GPU-stap over")
+        except Exception as e:
+            logger.debug("WMI GPU-detectie mislukt: %s", e)
+
+    # 3. dxdiag alleen als fallback als er nog niets is gevonden (en max 1x gecachet)
+    if not collected and _IS_WINDOWS:
+        collected = _get_gpu_from_dxdiag()
+
+    # Dedupliceer exacte namen
+    unique: List[Dict[str, Any]] = []
+    seen_names = set()
+    for g in collected:
+        key = str(g["name"]).strip().lower()
+        if key and key not in seen_names:
+            seen_names.add(key)
+            unique.append(g)
+
+    result = _filter_integrated_gpus(unique)
+    if not result:
+        logger.debug("Geen GPU gedetecteerd via beschikbare methoden")
+    return result
+
+
+def _model_token(name: str) -> Optional[str]:
+    m = re.search(r"\b((?:rtx|gtx|rx)\s*\d{3,4})\b", (name or "").lower())
+    return m.group(1).replace(" ", "") if m else None
+
+
+def get_os_info() -> Dict[str, Any]:
+    info: Dict[str, Any] = {
+        "name": platform.system(),
+        "version": platform.version(),
+        "build": platform.win32_ver()[1] if _IS_WINDOWS else "",
+        "platform": platform.platform(),
+        "is_64bit": platform.machine().endswith("64"),
+    }
+    if _IS_WINDOWS:
+        try:
+            import wmi
+
+            os_info = wmi.WMI().Win32_OperatingSystem()[0]
+            info["name"] = os_info.Caption.strip()
+            info["version"] = os_info.Version
+            info["build"] = os_info.BuildNumber
+        except Exception:
+            pass
+    return info
+
+
+def _nvidia_supports_hevc(gpu_name: str) -> bool:
+    """Heuristics voor HEVC NVENC (Maxwell GM206+ / GTX 10xx+, vrijwel alles vanaf 2015)."""
+    low = gpu_name.lower()
+    # Oude Fermi/Kepler instap GT 600/700 series en GTX 650 zonder GM107 HEVC zijn twijfelachtig.
+    if re.search(r"\bgt\s*[67]\d{2}\b", low):
+        return False
+    return True
+
+
+def _amd_supports_hevc(gpu_name: str) -> bool:
+    """Heuristics voor HEVC VCE encode op Polaris+/Vega/RDNA (RX 500, Vega, RX 5000+)."""
+    low = gpu_name.lower()
+    if any(tok in low for tok in ("rx 5", "rx 6", "rx 7", "rx 9", "vega", "navi", "radeon pro")):
+        return True
+    # RX 5700/6700/7700 etc. zitten in de serie-patronen hierboven; generieke moderne AMD Radeon:
+    if "radeon rx" in low and not ("rx 4" in low or "r5" in low or "r7" in low or "r9" in low):
+        return True
+    return False
+
+
+def _intel_supports_qsv(gpu_name: str) -> bool:
+    low = gpu_name.lower()
+    # Heel oude Intel HD 2000/3000 series missen moderne QSV of worden niet door obs-qsv11 ondersteund.
+    if re.search(r"\bhd\s+[23]\d{3}\b", low) and "iris" not in low:
+        return False
+    return True
+
+
+def _intel_supports_hevc(gpu_name: str) -> bool:
+    low = gpu_name.lower()
+    if "arc" in low or "iris" in low:
+        return True
+    m = re.search(r"uhd\s*(?:graphics\s*)?(\d{3,4})", low)
+    if m:
+        return int(m.group(1)) >= 600
+    m_hd = re.search(r"hd\s*(?:graphics\s*)?(\d{3,4})", low)
+    if m_hd:
+        try:
+            return int(m_hd.group(1)) >= 530
+        except ValueError:
+            return False
+    # Generieke moderne Intel graphics zonder exact modelnummer
+    return "intel" in low and "hd" not in low
+
+
+def _encoders_from_obs_profiles(obs_dir: Path) -> List[str]:
+    """Lees RecEncoder / StreamEncoder IDs uit bestaande basic.ini's (alleen-lezen bewijs)."""
+    found: List[str] = []
+    try:
+        from .utils import get_profiles_root
+
+        p_root = get_profiles_root(obs_dir)
+        if not p_root.is_dir():
+            return found
+        for prof_dir in sorted(p_root.iterdir()):
+            ini_path = prof_dir / OBS_BASIC_INI
+            if not ini_path.is_file():
+                continue
+            try:
+                ini = ObsIni.from_file(ini_path)
+                for section, key in (
+                    ("AdvOut", "RecEncoder"),
+                    ("AdvOut", "Encoder"),
+                    ("SimpleOutput", "RecEncoder"),
+                    ("SimpleOutput", "StreamEncoder"),
+                ):
+                    val = ini.get(section, key, None)
+                    if val and val != "none" and str(val) in OBS_ENCODER_TO_TYPE:
+                        mapped = OBS_ENCODER_TO_TYPE[str(val)]
+                        if mapped not in found:
+                            found.append(mapped)
+            except Exception:
+                continue
+    except Exception as e:
+        logger.debug("Lezen encoders uit OBS-profielen mislukt: %s", e)
+    return found
+
+
+def get_available_encoders(
+    gpus: Optional[List[Dict[str, Any]]] = None,
+    obs_install_dir: Optional[Path] = None,
+    obs_config_dir: Optional[Path] = None,
+) -> List[str]:
+    """Bepaal beschikbare OBS-encoders als interne EncoderType-waarden (geen x265)."""
+    if gpus is None:
+        gpus = get_gpu_info()
+    obs_config = Path(obs_config_dir) if obs_config_dir else utils.get_obs_config_dir()
+
+    candidates = set()
+    for gpu in gpus:
+        vendor = str(gpu.get("vendor", "UNKNOWN")).upper()
+        name = str(gpu.get("name", ""))
+        if vendor == "NVIDIA":
+            candidates.add(EncoderType.NVENC_H264.value)
+            if _nvidia_supports_hevc(name):
+                candidates.add(EncoderType.NVENC_HEVC.value)
+        elif vendor == "AMD":
+            candidates.add(EncoderType.AMF_H264.value)
+            if _amd_supports_hevc(name):
+                candidates.add(EncoderType.AMF_HEVC.value)
+        elif vendor == "INTEL":
+            if _intel_supports_qsv(name):
+                candidates.add(EncoderType.QSV_H264.value)
+            if _intel_supports_hevc(name):
+                candidates.add(EncoderType.QSV_HEVC.value)
+
+    # Bewijs uit bestaande OBS-profielen op deze machine (encoders die OBS daar echt gebruikt)
+    for mapped in _encoders_from_obs_profiles(obs_config):
+        if mapped.startswith("nvenc_"):
+            # Alleen overnemen als er ook een NVIDIA GPU is (of anderszins gedetecteerd)
+            if any(g.get("vendor") == "NVIDIA" for g in gpus):
+                candidates.add(mapped)
+        elif mapped.startswith("amf_"):
+            if any(g.get("vendor") == "AMD" for g in gpus):
+                candidates.add(mapped)
+        elif mapped.startswith("qsv_"):
+            if any(g.get("vendor") == "INTEL" for g in gpus):
+                candidates.add(mapped)
+        else:
+            candidates.add(mapped)
+
+    # AV1 NVENC uitsluitend op RTX 40xx / 50xx!
+    if utils.supports_nvenc_av1(gpus):
+        candidates.add(EncoderType.NVENC_AV1.value)
+    else:
+        candidates.discard(EncoderType.NVENC_AV1.value)
+
+    # Indien een echte OBS `obs-plugins/64bit` map bestaat, filter dan op aanwezige OBS plugins
+    if obs_install_dir is not None:
+        plugins_64 = Path(obs_install_dir) / "obs-plugins" / "64bit"
+        if plugins_64.is_dir():
+            if not (plugins_64 / "obs-nvenc.dll").is_file():
+                candidates = {c for c in candidates if not c.startswith("nvenc_")}
+            if not (plugins_64 / "obs-qsv11.dll").is_file():
+                candidates = {c for c in candidates if not c.startswith("qsv_")}
+            if not (plugins_64 / "obs-ffmpeg.dll").is_file():
+                candidates = {c for c in candidates if not c.startswith("amf_")}
+
+    candidates.add(EncoderType.X264.value)
+
+    # Gegroepeerde vaste volgorde voor voorspelbare UI-weergave
+    ordered = [et.value for et in EncoderType if et.value in candidates]
+    return ordered
+
+
+def get_codec_support(encoders: Optional[List[str]] = None) -> Dict[str, Dict[str, bool]]:
+    if encoders is None:
+        encoders = get_available_encoders()
+    enc_set = set(encoders)
+    has_hw = bool(enc_set & {"nvenc_h264", "nvenc_hevc", "amf_h264", "qsv_h264"})
+    hevc_hw = bool(enc_set & {"nvenc_hevc", "amf_hevc", "qsv_hevc"})
+    av1_hw = "nvenc_av1" in enc_set
+    return {
+        "h264": {
+            "decode": True,
+            "encode": bool(enc_set & {"nvenc_h264", "amf_h264", "qsv_h264", "x264"}),
+        },
+        "hevc": {"decode": has_hw or hevc_hw, "encode": hevc_hw},
+        "av1": {"decode": av1_hw, "encode": av1_hw},
+    }
+
+
+def detect_obs_installation(obs_exe: Optional[Path] = None) -> Optional[Path]:
+    """Geef de installatiemap (root boven bin/) van OBS Studio, of None."""
+    exe = Path(obs_exe) if obs_exe is not None else utils.find_obs_executable()
+    if exe is not None:
+        return utils.get_obs_install_root(exe)
     return None
 
 
-def detect_profile_from_gpu(gpu_info: Dict) -> ProfileLevel:
-    """
-    Bepaal het hardware-profiel op basis van GPU-informatie.
-    
-    Args:
-        gpu_info: GPU-informatie dictionary
-        
-    Returns:
-        ProfileLevel enum waarde
-    """
-    gpu_name = gpu_info.get("name", "").upper()
-    vendor = gpu_info.get("vendor", "UNKNOWN")
-    vram_mb = gpu_info.get("vram_mb", 0)
-    
-    # NVIDIA GPU's
+def get_obs_version(obs_install_root: Optional[Path] = None, obs_exe: Optional[Path] = None) -> Optional[str]:
+    exe = Path(obs_exe) if obs_exe else None
+    if exe is None and obs_install_root is not None:
+        root = Path(obs_install_root)
+        candidates = [
+            root / "bin" / "64bit" / "obs64.exe",
+            root / "bin" / "obs64.exe",
+            root / "bin" / "64bit" / "obs32.exe",
+        ]
+        for c in candidates:
+            if c.is_file():
+                exe = c
+                break
+
+    if exe is not None and _IS_WINDOWS:
+        try:
+            import win32api  # type: ignore
+
+            info = win32api.GetFileVersionInfo(str(exe), "\\")
+            ms = info["FileVersionMS"]
+            ls = info["FileVersionLS"]
+            return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}"
+        except Exception as e:
+            logger.debug("win32api versie-detectie mislukt: %s", e)
+
+    # Best-effort fallback uit OBS logs-map (mappen als obs-studio/logs/2026-... zijn zonder version niet exact)
+    return None
+
+
+def list_obs_profiles_and_scenes() -> Tuple[List[str], List[str]]:
+    """Lees (alleen-lezen) bestaande profielnamen en scene-collectie-namen voor de UI."""
+    profiles: List[str] = []
+    scenes: List[str] = []
+    obs_dir = utils.get_obs_config_dir()
+    p_root = utils.get_profiles_root(obs_dir)
+    s_root = utils.get_scenes_root(obs_dir)
+
+    if p_root.is_dir():
+        for sub in sorted(p_root.iterdir(), key=lambda p: p.name.lower()):
+            ini_p = sub / OBS_BASIC_INI
+            if sub.is_dir() and ini_p.is_file():
+                name = sub.name
+                try:
+                    n = ObsIni.from_file(ini_p).get("General", "Name", None)
+                    if isinstance(n, str) and n.strip():
+                        name = n.strip()
+                except Exception:
+                    pass
+                profiles.append(name)
+
+    if s_root.is_dir():
+        import json
+
+        for jf in sorted(s_root.glob("*.json"), key=lambda p: p.name.lower()):
+            if jf.is_file():
+                name = jf.stem
+                try:
+                    data = json.loads(jf.read_text(encoding="utf-8-sig"))
+                    if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"].strip():
+                        name = data["name"]
+                except Exception:
+                    pass
+                scenes.append(name)
+
+    return profiles, scenes
+
+
+def detect_profile_from_gpu(gpu_info: Dict[str, Any]) -> ProfileLevel:
+    gpu_name = str(gpu_info.get("name", "")).upper()
+    vendor = str(gpu_info.get("vendor", "UNKNOWN")).upper()
+    vram_mb = int(gpu_info.get("vram_mb", 0) or 0)
+
+    table: List[Tuple[str, ProfileLevel]] = []
     if vendor == "NVIDIA":
-        for pattern, profile in NVIDIA_GPU_PROFILES:
-            if pattern.upper() in gpu_name:
-                logger.info(f"NVIDIA GPU '{gpu_name}' matched '{pattern}' -> {profile.value}")
-                return profile
-    
-    # AMD GPU's
+        table = NVIDIA_GPU_PROFILES
     elif vendor == "AMD":
-        for pattern, profile in AMD_GPU_PROFILES:
-            if pattern.upper() in gpu_name:
-                logger.info(f"AMD GPU '{gpu_name}' matched '{pattern}' -> {profile.value}")
-                return profile
-    
-    # Intel GPU's
+        table = AMD_GPU_PROFILES
     elif vendor == "INTEL":
-        for pattern, profile in INTEL_GPU_PROFILES:
-            if pattern.upper() in gpu_name:
-                logger.info(f"Intel GPU '{gpu_name}' matched '{pattern}' -> {profile.value}")
-                return profile
-    
-    # Fallback op basis van VRAM
-    if vram_mb >= 12000:
-        logger.info(f"GPU onbekend maar {vram_mb}MB VRAM -> high")
-        return ProfileLevel.HIGH
-    elif vram_mb >= 4000:
-        logger.info(f"GPU onbekend maar {vram_mb}MB VRAM -> medium")
-        return ProfileLevel.MEDIUM
-    elif vram_mb > 0:
-        logger.info(f"GPU onbekend maar {vram_mb}MB VRAM -> low")
+        table = INTEL_GPU_PROFILES
+
+    # Langste patronen eerst zodat 'RTX 4060 TI' voor 'RTX 4060' gaat
+    for pattern, profile in sorted(table, key=lambda item: len(item[0]), reverse=True):
+        if pattern.upper() in gpu_name:
+            return profile
+
+    if vendor == "INTEL":
+        return ProfileLevel.IGPU
+
+    if vendor == "AMD" and ("radeon(tm) graphics" in gpu_name.lower() or gpu_name == ""):
         return ProfileLevel.LOW
-    
-    logger.info("Geen GPU gedetecteerd -> software")
+
+    if vendor in ("NVIDIA", "AMD"):
+        if vram_mb >= 16000:
+            return ProfileLevel.HIGH
+        if vram_mb >= 6000:
+            return ProfileLevel.MEDIUM
+        return ProfileLevel.LOW
+
     return ProfileLevel.SOFTWARE
 
 
-def get_system_profile() -> ProfileLevel:
-    """
-    Bepaal het totale systeem-profiel op basis van alle hardware.
-    
-    Returns:
-        ProfileLevel enum waarde
-    """
-    gpus = get_gpu_info()
-    ram = get_ram_info()
-    cpu = get_cpu_info()
-    
-    # Bepaal GPU-profiel
-    if gpus:
-        gpu_profile = detect_profile_from_gpu(gpus[0])
-    else:
-        gpu_profile = ProfileLevel.SOFTWARE
-    
-    # Downgrade als er te weinig RAM is
-    ram_gb = ram.get("total_gb", 0)
-    if ram_gb < 8:
-        logger.warning(f"Slechts {ram_gb}GB RAM - downgrade naar software")
+def get_system_profile(
+    gpus: Optional[List[Dict[str, Any]]] = None,
+    ram: Optional[Dict[str, Any]] = None,
+    cpu: Optional[Dict[str, Any]] = None,
+) -> ProfileLevel:
+    if gpus is None:
+        gpus = get_gpu_info()
+    if ram is None:
+        ram = get_ram_info()
+    if cpu is None:
+        cpu = get_cpu_info()
+
+    gpu_profile = detect_profile_from_gpu(gpus[0]) if gpus else ProfileLevel.SOFTWARE
+
+    ram_gb = float(ram.get("total_gb", 0) or 0)
+    if 0 < ram_gb < 8:
+        logger.warning("Slechts %.1fGB RAM - downgrade naar software-profiel", ram_gb)
         return ProfileLevel.SOFTWARE
-    elif ram_gb < 16 and gpu_profile in (ProfileLevel.HIGH, ProfileLevel.ULTRA):
-        logger.warning(f"Slechts {ram_gb}GB RAM - downgrade van {gpu_profile.value}")
-        if gpu_profile == ProfileLevel.ULTRA:
-            return ProfileLevel.HIGH
-        elif gpu_profile == ProfileLevel.HIGH:
-            return ProfileLevel.MEDIUM
-    
-    # Downgrade als er te weinig CPU-cores zijn
-    cores = cpu.get("physical_cores", 0)
-    if cores < 4 and gpu_profile != ProfileLevel.SOFTWARE:
-        logger.warning(f"Slechts {cores} CPU cores - mogelijke downgrade")
-        if gpu_profile in (ProfileLevel.ULTRA, ProfileLevel.HIGH):
-            return ProfileLevel.MEDIUM
-    
-    logger.info(f"Systeem-profiel bepaald: {gpu_profile.value}")
+    if 8 <= ram_gb < 16 and gpu_profile in (ProfileLevel.HIGH, ProfileLevel.ULTRA):
+        return ProfileLevel.HIGH if gpu_profile == ProfileLevel.ULTRA else ProfileLevel.MEDIUM
+
+    cores = int(cpu.get("physical_cores", 0) or 0)
+    if 0 < cores < 4 and gpu_profile in (ProfileLevel.ULTRA, ProfileLevel.HIGH):
+        return ProfileLevel.MEDIUM
+
     return gpu_profile
 
 
-def full_system_scan() -> Dict:
-    """
-    Voer een volledige systeemscan uit.
-    
-    Returns:
-        Dictionary met alle systeeminformatie:
-            - cpu: CPU-informatie
-            - ram: RAM-informatie
-            - gpus: Lijst van GPU's
-            - os: OS-informatie
-            - encoders: Beschikbare encoders
-            - codecs: Codec-ondersteuning
-            - obs_installation: OBS-installatiepad
-            - obs_version: OBS-versie
-            - profile: Berekend hardware-profiel
-    """
-    logger.info("Start volledige systeemscan...")
-    
-    scan_result = {
-        "cpu": get_cpu_info(),
-        "ram": get_ram_info(),
-        "gpus": get_gpu_info(),
-        "os": get_os_info(),
-        "encoders": get_available_encoders(),
-        "codecs": get_codec_support(),
-        "obs_installation": detect_obs_installation(),
-        "obs_version": None,
-        "profile": None,
+def full_system_scan() -> Dict[str, Any]:
+    """Voer een volledige systeemscan uit. Resultaat is direct JSON-serialiseerbaar."""
+    warnings: List[str] = []
+    cpu = get_cpu_info()
+    ram = get_ram_info()
+    gpus = get_gpu_info()
+    os_info = get_os_info()
+
+    obs_exe = utils.find_obs_executable()
+    obs_install = detect_obs_installation(obs_exe=obs_exe) if obs_exe else None
+
+    obs_config = utils.get_obs_config_dir()
+    obs_config_found = obs_config.is_dir() and (
+        (obs_config / "global.ini").exists() or (obs_config / OBS_BASIC_DIR).is_dir()
+    )
+
+    encoders = get_available_encoders(
+        gpus=gpus,
+        obs_install_dir=obs_install,
+        obs_config_dir=obs_config,
+    )
+    codecs = get_codec_support(encoders=encoders)
+    obs_version = get_obs_version(obs_install_root=obs_install, obs_exe=obs_exe) if obs_exe else None
+    profiles, scenes = list_obs_profiles_and_scenes()
+    obs_running = utils.is_obs_running()
+
+    if not obs_install and not obs_config_found:
+        warnings.append(
+            "OBS Studio is niet gevonden in standaardlocaties en de configuratiemap ontbreekt. "
+            "Je kunt wel een optimalisatie bekijken, maar 'Configuratie Toepassen' weigert "
+            "totdat OBS geinstalleerd is, een keer gestart is en gesloten is."
+        )
+    elif not obs_config_found:
+        warnings.append(
+            "OBS configuratiemap ontbreekt. Start OBS minimaal één keer en sluit het volledig af voordat je toepast."
+        )
+    if obs_running:
+        warnings.append(
+            "OBS Studio draait nu. Sluit OBS volledig af voordat je configuraties toepast of back-ups terugzet."
+        )
+
+    profile_level = get_system_profile(gpus=gpus, ram=ram, cpu=cpu)
+    if not gpus and profile_level == ProfileLevel.SOFTWARE:
+        warnings.append("Geen GPU gedetecteerd (of niet zichtbaar in deze omgeving). Profiel valt terug op x264.")
+
+    return {
+        "cpu": cpu,
+        "ram": ram,
+        "gpus": gpus,
+        "os": os_info,
+        "encoders": encoders,
+        "codecs": codecs,
+        "obs_installation": str(obs_install) if obs_install is not None else None,
+        "obs_executable": str(obs_exe) if obs_exe is not None else None,
+        "obs_version": obs_version,
+        "obs_config_dir": str(obs_config),
+        "obs_config_found": bool(obs_config_found),
+        "obs_running": bool(obs_running),
+        "obs_profiles": profiles,
+        "obs_scenes": scenes,
+        "profile": profile_level.value,
+        "warnings": warnings,
     }
-    
-    # OBS versie
-    if scan_result["obs_installation"]:
-        scan_result["obs_version"] = get_obs_version(scan_result["obs_installation"])
-    
-    # Bepaal profiel
-    scan_result["profile"] = get_system_profile()
-    
-    logger.info("Systeemscan voltooid")
-    return scan_result

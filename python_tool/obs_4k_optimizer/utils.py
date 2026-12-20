@@ -1,24 +1,345 @@
 """
 Utility-functies voor OBS 4K Optimizer.
 
-Bevat helper-functies voor subprocess-beheer, pad-operaties,
-tijdformattering en OBS-procesbeheer.
+Bevat:
+- OBS pad-resolutie (APPDATA / global.ini [Locations] / user.ini voor OBS 33+)
+- ObsIni: OBS-getrouwe INI-lezer/schrijver (gebaseerd op libobs/util/config-file.c:
+  `Key=Value` zonder spaties, geen %-interpolatie, hoofdlettergevoelig, '#' comments,
+  backslash-escaping \\ -> \\\\ en \\r \\n, UTF-8 met behoud van eventuele BOM).
+- Procescontrole (`is_obs_running`) en veilige atomische bestandswrites.
+
+Deze module doet NOOIT rmtree op OBS-mappen en beëindigt NOOIT het OBS-proces.
 """
 
 import os
 import re
 import subprocess
-import shutil
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Any, Dict, List, Optional, Tuple
 
-from constants import Colors
-from logger import get_logger
+from .constants import Colors
+from .logger import get_logger
 
 logger = get_logger()
 
+_IS_WINDOWS = (os.name == "nt")
+OBS_PROCESS_NAMES = {"obs", "obs.exe", "obs64", "obs64.exe", "obs32", "obs32.exe"}
+
+
+# =============================================================================
+# Paden en omgeving
+# =============================================================================
+
+def get_obs_config_dir() -> Path:
+    """%APPDATA%\\obs-studio op Windows (respecteert APPDATA op elk platform voor tests)."""
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "obs-studio"
+    if _IS_WINDOWS:
+        return Path.home() / "AppData" / "Roaming" / "obs-studio"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "obs-studio"
+
+
+def get_app_data_dir() -> Path:
+    """Map voor tool-eigen data (back-ups, voorkeuren, logs): %LOCALAPPDATA%\\OBS4KOptimizer."""
+    local_appdata = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if local_appdata:
+        return Path(local_appdata) / "OBS4KOptimizer"
+    if _IS_WINDOWS:
+        return Path.home() / "AppData" / "Local" / "OBS4KOptimizer"
+    return Path.home() / ".local" / "share" / "OBS4KOptimizer"
+
+
+def get_backups_root() -> Path:
+    return get_app_data_dir() / "backups"
+
+
+def get_preferences_path() -> Path:
+    return get_app_data_dir() / "preferences.json"
+
+
+def _get_global_ini_location(obs_dir: Path, key: str) -> Optional[Path]:
+    """Lees optionele [Locations] <key> uit global.ini als die map ook echt bestaat (OBS-gedrag)."""
+    try:
+        global_ini = obs_dir / "global.ini"
+        if not global_ini.is_file():
+            return None
+        ini = ObsIni.from_file(global_ini)
+        raw = ini.get("Locations", key, None)
+        if not raw:
+            return None
+        candidate = Path(str(raw))
+        if candidate.exists():
+            return candidate
+    except Exception as e:
+        logger.debug("Kon [Locations] %s niet lezen: %s", key, e)
+    return None
+
+
+def _resolve_location_subdir(obs_dir: Path, key: str, suffix: Path) -> Path:
+    """
+    Geef <loc>/obs-studio/<...>/ (of <loc>/<...> als loc zelf al 'obs-studio' of de doelmap heet).
+    In OBS zijn [Locations] paden 'root' mappen waaronder 'obs-studio/...' hangt
+    (OBSProfilePath = '/obs-studio/basic/profiles/' in OBSBasic_Profiles.cpp).
+    """
+    loc = _get_global_ini_location(obs_dir, key)
+    if loc is None:
+        return obs_dir / suffix
+
+    sub_after_root = Path("obs-studio") / suffix
+    # Als iemand expliciet de map die in suffix staat (bv. .../profiles of .../scenes) als loc koos:
+    if loc.name.lower() == suffix.name.lower():
+        return loc
+    if loc.name.lower() == "obs-studio":
+        return loc / suffix
+    return loc / sub_after_root
+
+
+def get_profiles_root(obs_dir: Optional[Path] = None) -> Path:
+    """Pad naar basic/profiles, rekening houdend met global.ini [Locations] Profiles."""
+    obs_dir = Path(obs_dir) if obs_dir is not None else get_obs_config_dir()
+    return _resolve_location_subdir(obs_dir, "Profiles", Path("basic") / "profiles")
+
+
+def get_scenes_root(obs_dir: Optional[Path] = None) -> Path:
+    """Pad naar basic/scenes, rekening houdend met global.ini [Locations] SceneCollections."""
+    obs_dir = Path(obs_dir) if obs_dir is not None else get_obs_config_dir()
+    return _resolve_location_subdir(obs_dir, "SceneCollections", Path("basic") / "scenes")
+
+
+def get_user_ini_path(obs_dir: Optional[Path] = None) -> Path:
+    """
+    Geef het bestand dat OBS's `GetUserConfig()` bewaart waar [Basic] Profile/SceneCollection staat.
+
+    Moderne OBS (`InitUserConfig` in OBSApp.cpp) opent `<userConfigLocation>/obs-studio/user.ini`.
+    Als dat bestand niet bestaat (oudere OBS of fixtures met alleen global.ini), vallen we terug
+    op `obs_dir/global.ini` en maken we GEEN onnodige user.ini aan.
+    """
+    obs_dir = Path(obs_dir) if obs_dir is not None else get_obs_config_dir()
+    candidates = [obs_dir / "user.ini"]
+
+    loc = _get_global_ini_location(obs_dir, "Configuration")
+    if loc is not None:
+        if loc.name.lower() == "obs-studio":
+            candidates.append(loc / "user.ini")
+        else:
+            candidates.append(loc / "obs-studio" / "user.ini")
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return obs_dir / "global.ini"
+
+
+# =============================================================================
+# OBS INI (config-file.c compatibel)
+# =============================================================================
+
+class ObsIni:
+    """Obs INI-bestand met behoud van ongewijzigde regels/comments."""
+
+    def __init__(self, lines: Optional[List[str]] = None, had_bom: bool = False):
+        self.lines: List[str] = list(lines) if lines is not None else []
+        self.had_bom = had_bom
+
+    @classmethod
+    def from_file(cls, path: Path) -> "ObsIni":
+        raw = Path(path).read_bytes()
+        had_bom = raw.startswith(b"\xef\xbb\xbf")
+        payload = raw[3:] if had_bom else raw
+        try:
+            text = payload.decode("utf-8")
+        except UnicodeDecodeError:
+            text = payload.decode("cp1252", errors="replace")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        return cls(lines, had_bom)
+
+    @staticmethod
+    def _unescape(value: str) -> str:
+        out: List[str] = []
+        i = 0
+        while i < len(value):
+            ch = value[i]
+            if ch == "\\" and i + 1 < len(value):
+                nxt = value[i + 1]
+                if nxt == "\\":
+                    out.append("\\")
+                    i += 2
+                    continue
+                if nxt == "r":
+                    out.append("\r")
+                    i += 2
+                    continue
+                if nxt == "n":
+                    out.append("\n")
+                    i += 2
+                    continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+    @staticmethod
+    def _escape(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+
+    @staticmethod
+    def _section_name(line: str) -> Optional[str]:
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]") and len(s) >= 2:
+            return s[1:-1]
+        return None
+
+    def get(self, section: str, key: str, default: Any = None) -> Any:
+        current: Optional[str] = None
+        for line in self.lines:
+            sec = self._section_name(line)
+            if sec is not None:
+                current = sec
+                continue
+            if current != section:
+                continue
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == key:
+                return self._unescape(v)
+        return default
+
+    def has_section(self, section: str) -> bool:
+        return self._find_section_range(section) is not None
+
+    def _find_section_range(self, section: str) -> Optional[Tuple[int, int]]:
+        start: Optional[int] = None
+        for idx, line in enumerate(self.lines):
+            sec = self._section_name(line)
+            if sec is None:
+                continue
+            if start is not None:
+                return (start, idx)
+            if sec == section:
+                start = idx
+        return (start, len(self.lines)) if start is not None else None
+
+    def set(self, section: str, key: str, value: Any) -> None:
+        value_str = self._escape(str(value))
+        section_range = self._find_section_range(section)
+        new_line = f"{key}={value_str}"
+
+        if section_range is None:
+            if self.lines and self.lines[-1].strip() != "":
+                self.lines.append("")
+            self.lines.append(f"[{section}]")
+            self.lines.append(new_line)
+            return
+
+        start, end = section_range
+        first_match: Optional[int] = None
+        duplicate_indices: List[int] = []
+        for idx in range(start + 1, end):
+            line = self.lines[idx]
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#") or "=" not in line:
+                continue
+            k = line.split("=", 1)[0].strip()
+            if k == key:
+                if first_match is None:
+                    first_match = idx
+                else:
+                    duplicate_indices.append(idx)
+
+        if first_match is not None:
+            self.lines[first_match] = new_line
+            for idx in reversed(duplicate_indices):
+                del self.lines[idx]
+            return
+
+        insert_at = end
+        while insert_at > start + 1 and self.lines[insert_at - 1].strip() == "":
+            insert_at -= 1
+        self.lines.insert(insert_at, new_line)
+
+    def set_many(self, section: str, mapping: Dict[str, Any]) -> None:
+        for k, v in mapping.items():
+            self.set(section, k, v)
+
+    def to_text(self) -> str:
+        if not self.lines:
+            return ""
+        return "\n".join(self.lines) + "\n"
+
+    def to_bytes(self) -> bytes:
+        body = self.to_text().encode("utf-8")
+        return (b"\xef\xbb\xbf" + body) if self.had_bom else body
+
+    def save(self, path: Path) -> None:
+        atomic_write_bytes(Path(path), self.to_bytes())
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Schrijf bestand atomair via een tijdelijk bestand in dezelfde map + os.replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp4kopt")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+# =============================================================================
+# Processen (geen kill van OBS!)
+# =============================================================================
+
+def is_obs_running() -> bool:
+    """Controleer of OBS Studio draait (obs64.exe, obs32.exe of obs.exe)."""
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["name"]):
+            name = (proc.info.get("name") or "").strip().lower()
+            if name in OBS_PROCESS_NAMES:
+                logger.debug("OBS proces gevonden: %s", proc.info["name"])
+                return True
+        return False
+    except Exception as e:
+        logger.warning("Kon OBS-processtatus niet controleren via psutil: %s", e)
+
+    if _IS_WINDOWS:
+        try:
+            result = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            out = (result.stdout or "").lower()
+            for name in OBS_PROCESS_NAMES:
+                if f'"{name}"' in out:
+                    return True
+        except Exception as e:
+            logger.warning("tasklist fallback mislukt: %s", e)
+    return False
+
+
+# =============================================================================
+# Subprocess en executables
+# =============================================================================
 
 def safe_subprocess_run(
     cmd: List[str],
@@ -26,313 +347,195 @@ def safe_subprocess_run(
     capture_output: bool = True,
     text: bool = True,
     check: bool = False,
-    **kwargs
+    **kwargs,
 ) -> subprocess.CompletedProcess:
-    """
-    Voer een subprocess veilig uit met timeout en foutafhandeling.
-    
-    Args:
-        cmd: Commando als lijst van strings
-        timeout: Maximale wachttijd in seconden
-        capture_output: Of stdout/stderr gevangen moet worden
-        text: Of output als text behandeld moet worden
-        check: Of een CalledProcessError geraised moet worden bij fout
-        **kwargs: Extra argumenten voor subprocess.run
-        
-    Returns:
-        CompletedProcess object
-        
-    Raises:
-        TimeoutExpired: Als het commando te lang duurt
-        CalledProcessError: Als check=True en returncode != 0
-        FileNotFoundError: Als het executable niet gevonden wordt
-    """
+    """Voer een subprocess veilig uit met timeout."""
     try:
-        logger.debug(f"Subprocess: {' '.join(cmd)}")
+        if text and "errors" not in kwargs:
+            kwargs["errors"] = "replace"
         result = subprocess.run(
             cmd,
             timeout=timeout,
             capture_output=capture_output,
             text=text,
             check=check,
-            **kwargs
+            **kwargs,
         )
-        logger.debug(f"Subprocess returncode: {result.returncode}")
         return result
     except subprocess.TimeoutExpired as e:
-        logger.error(f"Subprocess timeout na {timeout}s: {' '.join(cmd)}")
-        raise
-    except FileNotFoundError:
-        logger.error(f"Commando niet gevonden: {cmd[0]}")
-        raise
-    except Exception as e:
-        logger.error(f"Subprocess fout: {e}")
-        raise
+        logger.warning("Subprocess timeout na %ss: %s", timeout, cmd[0])
+        raise e
+
+
+def get_obs_install_root(obs_exe: Path) -> Path:
+    """
+    Bepaal de OBS hoofdmap vanuit obs64.exe.
+
+    Standaard: <install>\\bin\\64bit\\obs64.exe  ->  <install>
+    (obs_exe.parent = '64bit', .parent = 'bin', .parent = install root)
+    """
+    obs_exe = Path(obs_exe)
+    parent = obs_exe.parent
+    if parent.name.lower() in ("64bit", "32bit"):
+        return parent.parent.parent
+    if parent.name.lower() == "bin":
+        return parent.parent
+    return parent
+
+
+def find_obs_executable() -> Optional[Path]:
+    """Zoek obs64.exe (of obs32.exe) op standaardlocaties, OBS_STUDIO_PATH of PATH."""
+    candidates: List[Path] = []
+
+    custom = os.environ.get("OBS_STUDIO_PATH")
+    if custom:
+        base = Path(custom)
+        if base.suffix.lower() == ".exe":
+            candidates.append(base)
+        else:
+            candidates.extend([
+                base / "bin" / "64bit" / "obs64.exe",
+                base / "bin" / "64bit" / "obs32.exe",
+                base / "bin" / "obs64.exe",
+                base / "bin" / "obs32.exe",
+            ])
+
+    program_files = os.environ.get("PROGRAMFILES")
+    if program_files:
+        pf = Path(program_files) / "obs-studio"
+        candidates.extend([
+            pf / "bin" / "64bit" / "obs64.exe",
+            pf / "bin" / "64bit" / "obs32.exe",
+            pf / "bin" / "obs64.exe",
+            pf / "bin" / "obs32.exe",
+        ])
+
+    program_files_x86 = os.environ.get("PROGRAMFILES(X86)")
+    if program_files_x86:
+        pfx = Path(program_files_x86) / "obs-studio"
+        candidates.extend([
+            pfx / "bin" / "64bit" / "obs64.exe",
+            pfx / "bin" / "obs32.exe",
+        ])
+
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        loc = Path(local_appdata) / "Programs" / "obs-studio"
+        candidates.extend([
+            loc / "bin" / "64bit" / "obs64.exe",
+            loc / "bin" / "64bit" / "obs32.exe",
+            loc / "bin" / "obs64.exe",
+        ])
+
+    if _IS_WINDOWS:
+        candidates.extend([
+            Path("C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe"),
+            Path("C:\\Program Files\\obs-studio\\bin\\obs64.exe"),
+            Path("C:\\Program Files (x86)\\obs-studio\\bin\\obs32.exe"),
+        ])
+
+    seen = set()
+    for path in candidates:
+        s = str(path)
+        if s not in seen:
+            seen.add(s)
+            try:
+                if path.is_file():
+                    logger.debug("OBS gevonden: %s", path)
+                    return path
+            except OSError:
+                continue
+
+    for name in ("obs64.exe", "obs64", "obs"):
+        found = shutil_which(name)
+        if found:
+            return Path(found)
+    return None
+
+
+def shutil_which(cmd: str) -> Optional[str]:
+    import shutil
+
+    return shutil.which(cmd)
+
+
+def find_ffmpeg() -> Optional[Path]:
+    """Zoek optionele ffmpeg.exe (alleen op Windows worden OBS-paden geraadpleegd)."""
+    import shutil
+
+    ffmpeg_path = shutil.which("ffmpeg.exe") or shutil.which("ffmpeg")
+    if ffmpeg_path:
+        return Path(ffmpeg_path)
+
+    if _IS_WINDOWS:
+        install_root = get_obs_install_root(find_obs_executable()) if find_obs_executable() else None
+        search_dirs: List[Path] = []
+        if install_root:
+            search_dirs.extend([
+                install_root / "bin" / "64bit",
+                install_root / "bin",
+            ])
+        pf = os.environ.get("PROGRAMFILES")
+        if pf:
+            search_dirs.extend([
+                Path(pf) / "obs-studio" / "bin" / "64bit",
+                Path(pf) / "obs-studio" / "bin",
+            ])
+        for d in search_dirs:
+            p = d / "ffmpeg.exe"
+            if p.is_file():
+                return p
+    return None
+
+
+# =============================================================================
+# Diversen
+# =============================================================================
+
+def supports_nvenc_av1(gpus: Optional[List[Dict[str, Any]]]) -> bool:
+    """NVENC AV1 (obs_nvenc_av1_tex) alleen op NVIDIA GeForce RTX 40xx en RTX 50xx."""
+    if not gpus:
+        return False
+    pattern = re.compile(r"\brtx\s*(40\d{2}|50\d{2})\b", re.IGNORECASE)
+    for gpu in gpus:
+        if not isinstance(gpu, dict):
+            continue
+        name = str(gpu.get("name", ""))
+        vendor = str(gpu.get("vendor", "")).upper()
+        if (vendor == "NVIDIA" or "nvidia" in name.lower() or "geforce" in name.lower()) and pattern.search(name):
+            return True
+    return False
 
 
 def parse_resolution(res_str: str) -> Tuple[int, int]:
-    """
-    Parse een resolutie-string naar breedte en hoogte.
-    
-    Args:
-        res_str: Resolutie als "3840x2160" of "1920x1080"
-        
-    Returns:
-        Tuple van (breedte, hoogte)
-        
-    Raises:
-        ValueError: Als het formaat ongeldig is
-    """
-    match = re.match(r"^(\d+)\s*x\s*(\d+)$", res_str.lower().strip())
+    match = re.match(r"^(\d+)\s*x\s*(\d+)$", str(res_str).lower().strip())
     if not match:
         raise ValueError(f"Ongeldige resolutie-string: {res_str}")
     return int(match.group(1)), int(match.group(2))
 
 
 def format_resolution(width: int, height: int) -> str:
-    """
-    Format breedte en hoogte naar resolutie-string.
-    
-    Args:
-        width: Breedte in pixels
-        height: Hoogte in pixels
-        
-    Returns:
-        Resolutie-string als "3840x2160"
-    """
     return f"{width}x{height}"
 
 
 def get_timestamp() -> str:
-    """
-    Genereer een timestamp-string voor bestandsnamen.
-    
-    Returns:
-        Timestamp als "20250607-143022"
-    """
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
 def ensure_dir(path: Path) -> Path:
-    """
-    Zorg dat een directory bestaat, maak deze aan indien nodig.
-    
-    Args:
-        path: Pad naar de directory
-        
-    Returns:
-        Het pad naar de directory
-    """
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def is_obs_running() -> bool:
-    """
-    Controleer of OBS Studio actief is.
-    
-    Returns:
-        True als OBS draait, anders False
-    """
-    try:
-        import psutil
-        for proc in psutil.process_iter(["name"]):
-            if proc.info["name"] and "obs" in proc.info["name"].lower():
-                if "obs32" in proc.info["name"].lower() or "obs64" in proc.info["name"].lower():
-                    logger.debug(f"OBS proces gevonden: {proc.info['name']}")
-                    return True
-        return False
-    except Exception as e:
-        logger.warning(f"Kon OBS-processtatus niet controleren: {e}")
-        return False
-
-
-def kill_obs() -> bool:
-    """
-    Beëindig het OBS Studio proces.
-    
-    Returns:
-        True als OBS succesvol beëindigd is, anders False
-    """
-    try:
-        import psutil
-        killed = False
-        for proc in psutil.process_iter(["name", "pid"]):
-            if proc.info["name"] and "obs" in proc.info["name"].lower():
-                if "obs32" in proc.info["name"].lower() or "obs64" in proc.info["name"].lower():
-                    logger.info(f"Beëindig OBS proces {proc.info['pid']}")
-                    proc.kill()
-                    killed = True
-        return killed
-    except Exception as e:
-        logger.error(f"Kon OBS niet beëindigen: {e}")
-        return False
-
-
-def restart_obs(obs_path: Optional[Path] = None) -> bool:
-    """
-    Start OBS Studio opnieuw op.
-    
-    Args:
-        obs_path: Pad naar obs64.exe. Als None, wordt gezocht in standaardlocaties.
-        
-    Returns:
-        True als OBS succesvol gestart is, anders False
-    """
-    # Eerst OBS sluiten als het draait
-    if is_obs_running():
-        kill_obs()
-        time.sleep(2)  # Wacht tot het proces afgesloten is
-    
-    # Bepaal OBS pad
-    if obs_path is None:
-        obs_path = find_obs_executable()
-    
-    if obs_path is None or not obs_path.exists():
-        logger.error("OBS executable niet gevonden")
-        return False
-    
-    try:
-        logger.info(f"Start OBS: {obs_path}")
-        subprocess.Popen([str(obs_path)], cwd=str(obs_path.parent))
-        return True
-    except Exception as e:
-        logger.error(f"Kon OBS niet starten: {e}")
-        return False
-
-
-def find_obs_executable() -> Optional[Path]:
-    """
-    Zoek het OBS Studio executable op het systeem.
-    
-    Returns:
-        Pad naar obs64.exe of None als niet gevonden
-    """
-    # Mogelijke installatielocaties
-    possible_paths = [
-        Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "obs-studio" / "bin" / "obs64.exe",
-        Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "obs-studio" / "bin" / "obs32.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "obs-studio" / "bin" / "obs64.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "obs-studio" / "bin" / "obs32.exe",
-        Path("C:\\Program Files\\obs-studio\\bin\\obs64.exe"),
-        Path("C:\\Program Files (x86)\\obs-studio\\bin\\obs32.exe"),
-    ]
-    
-    # Check ook in PATH
-    obs_in_path = shutil.which("obs64.exe")
-    if obs_in_path:
-        possible_paths.insert(0, Path(obs_in_path))
-    
-    for path in possible_paths:
-        if path.exists():
-            logger.debug(f"OBS gevonden: {path}")
-            return path
-    
-    logger.warning("OBS executable niet gevonden")
-    return None
-
-
-def find_ffmpeg() -> Optional[Path]:
-    """
-    Zoek ffmpeg op het systeem.
-    
-    Returns:
-        Pad naar ffmpeg.exe of None als niet gevonden
-    """
-    # Check PATH
-    ffmpeg_path = shutil.which("ffmpeg.exe")
-    if ffmpeg_path:
-        return Path(ffmpeg_path)
-    
-    # Check OBS meegeleverde ffmpeg
-    obs_dir = Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "obs-studio"
-    if obs_dir.exists():
-        ffmpeg_obs = obs_dir / "bin" / "64bit" / "ffmpeg.exe"
-        if ffmpeg_obs.exists():
-            return ffmpeg_obs
-        ffmpeg_obs2 = obs_dir / "bin" / "ffmpeg.exe"
-        if ffmpeg_obs2.exists():
-            return ffmpeg_obs2
-    
-    # Check standaardlocaties
-    for base in ["C:\\ffmpeg", "C:\\Program Files\\ffmpeg", os.environ.get("LOCALAPPDATA", "")]:
-        if base:
-            p = Path(base) / "ffmpeg.exe"
-            if p.exists():
-                return p
-            p = Path(base) / "bin" / "ffmpeg.exe"
-            if p.exists():
-                return p
-    
-    return None
-
-
-def get_app_data_dir() -> Path:
-    """
-    Bepaal de applicatie-data directory.
-    
-    Returns:
-        Path naar %LOCALAPPDATA%/OBS4KOptimizer
-    """
-    local_appdata = os.environ.get("LOCALAPPDATA", os.environ.get("APPDATA", "."))
-    return Path(local_appdata) / "OBS4KOptimizer"
-
-
-def get_obs_config_dir() -> Path:
-    """
-    Bepaal de OBS-configuratie directory.
-    
-    Returns:
-        Path naar %APPDATA%/obs-studio
-    """
-    appdata = os.environ.get("APPDATA", ".")
-    return Path(appdata) / "obs-studio"
-
-
 def check_write_permission(path: Path) -> bool:
-    """
-    Controleer of we schrijfrechten hebben in een directory.
-    
-    Args:
-        path: Directory om te controleren
-        
-    Returns:
-        True als schrijfrechten beschikbaar zijn
-    """
+    """Controleer schrijfrechten via os.access (maakt geen bestand aan)."""
     try:
-        test_file = path / ".write_test"
-        test_file.write_text("test")
-        test_file.unlink()
-        return True
-    except Exception as e:
-        logger.warning(f"Geen schrijfrechten in {path}: {e}")
+        return os.access(path, os.W_OK)
+    except Exception:
         return False
 
 
-def copy_tree(src: Path, dst: Path) -> None:
-    """
-    Kopieer een directory recursief.
-    
-    Args:
-        src: Bron-directory
-        dst: Doel-directory
-    """
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
-    logger.info(f"Directory gekopieerd: {src} -> {dst}")
-
-
-def format_file_size(size_bytes: int) -> str:
-    """
-    Format bestandsgrootte naar leesbare string.
-    
-    Args:
-        size_bytes: Grootte in bytes
-        
-    Returns:
-        Geformatteerde string (bv. "3.5 GB")
-    """
+def format_file_size(size_bytes: float) -> str:
     for unit in ["B", "KB", "MB", "GB", "TB"]:
         if size_bytes < 1024.0:
             return f"{size_bytes:.1f} {unit}"
@@ -341,20 +544,11 @@ def format_file_size(size_bytes: int) -> str:
 
 
 def print_colored(text: str, color: str = Colors.INFO, bold: bool = False) -> None:
-    """
-    Print gekleurde text naar de console.
-    
-    Args:
-        text: Te printen text
-        color: ANSI-kleurcode
-        bold: Of de text vetgedrukt moet zijn
-    """
     prefix = Colors.BOLD if bold else ""
     print(f"{prefix}{color}{text}{Colors.RESET}")
 
 
 def print_header(text: str) -> None:
-    """Print een header met accentkleur."""
     width = 60
     print()
     print_colored("=" * width, Colors.HEADER, bold=True)
@@ -364,36 +558,22 @@ def print_header(text: str) -> None:
 
 
 def print_success(text: str) -> None:
-    """Print een succesbericht."""
     print_colored(f"[+] {text}", Colors.SUCCESS)
 
 
 def print_warning(text: str) -> None:
-    """Print een waarschuwing."""
     print_colored(f"[!] {text}", Colors.WARNING)
 
 
 def print_error(text: str) -> None:
-    """Print een foutbericht."""
     print_colored(f"[X] {text}", Colors.ERROR)
 
 
 def print_info(text: str) -> None:
-    """Print een informatiebericht."""
     print_colored(f"[i] {text}", Colors.INFO)
 
 
 def prompt_yes_no(question: str, default: bool = True) -> bool:
-    """
-    Vraag gebruiker om ja/nee input.
-    
-    Args:
-        question: Te stellen vraag
-        default: Standaardwaarde bij leeg antwoord
-        
-    Returns:
-        True voor ja, False voor nee
-    """
     suffix = " [J/n]: " if default else " [j/N]: "
     while True:
         try:
@@ -411,20 +591,10 @@ def prompt_yes_no(question: str, default: bool = True) -> bool:
 
 
 def prompt_choice(options: List[str], question: str = "Maak een keuze") -> int:
-    """
-    Laat gebruiker kiezen uit een lijst van opties.
-    
-    Args:
-        options: Lijst met opties
-        question: Te stellen vraag
-        
-    Returns:
-        Index van gekozen optie (0-based)
-    """
     print_colored(f"\n{question}:", Colors.HEADER, bold=True)
     for i, option in enumerate(options, 1):
         print_colored(f"  {i}. {option}", Colors.INFO)
-    
+
     while True:
         try:
             answer = input(f"{Colors.ACCENT}Keuze (1-{len(options)}): {Colors.RESET}").strip()
@@ -440,60 +610,26 @@ def prompt_choice(options: List[str], question: str = "Maak een keuze") -> int:
 
 
 def truncate_string(s: str, max_length: int = 50) -> str:
-    """
-    Kort een string in als deze te lang is.
-    
-    Args:
-        s: Input string
-        max_length: Maximale lengte
-        
-    Returns:
-        Ingekorte string met ellipsis
-    """
     if len(s) <= max_length:
         return s
-    return s[:max_length - 3] + "..."
+    return s[: max_length - 3] + "..."
 
 
 def validate_settings(settings: Dict[str, Any]) -> Tuple[bool, List[str]]:
-    """
-    Valideer de berekende instellingen.
-    
-    Args:
-        settings: Instellingen-dictionary
-        
-    Returns:
-        Tuple van (geldig, lijst van foutmeldingen)
-    """
-    errors = []
-    
-    # Check video-sectie
+    """Basale structuurvalidatie (gedetailleerde validatie staat in optimizer.py)."""
+    errors: List[str] = []
+    if not isinstance(settings, dict):
+        return False, ["Settings moeten een dictionary zijn"]
     video = settings.get("video", {})
-    if "base_res" not in video:
-        errors.append("Video base_res ontbreekt")
-    if "output_res" not in video:
-        errors.append("Video output_res ontbreekt")
-    if "fps" not in video:
-        errors.append("Video fps ontbreekt")
-    elif not isinstance(video["fps"], int) or not (1 <= video["fps"] <= 240):
-        errors.append(f"Ongeldige FPS: {video.get('fps')}")
-    
-    # Check output-sectie
-    output = settings.get("output", {})
-    if "encoder" not in output:
+    for k in ("base_res", "output_res"):
+        if k not in video:
+            errors.append(f"Video {k} ontbreekt")
+    fps = video.get("fps")
+    if not isinstance(fps, int) or isinstance(fps, bool) or not (1 <= fps <= 240):
+        errors.append(f"Ongeldige FPS: {fps}")
+    if "encoder" not in settings.get("output", {}):
         errors.append("Output encoder ontbreekt")
-    if "rate_control" not in output:
-        errors.append("Output rate_control ontbreekt")
-    
-    # Check audio-sectie
     audio = settings.get("audio", {})
     if "sample_rate" not in audio:
         errors.append("Audio sample_rate ontbreekt")
-    if "num_tracks" not in audio:
-        errors.append("Audio num_tracks ontbreekt")
-    
-    is_valid = len(errors) == 0
-    if not is_valid:
-        logger.warning(f"Instellingen validatie fouten: {errors}")
-    
-    return is_valid, errors
+    return len(errors) == 0, errors

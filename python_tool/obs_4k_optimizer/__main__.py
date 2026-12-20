@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-OBS 4K Optimizer - Package entrypoint.
-
-Maakt het mogelijk om de tool te starten met:
-    python -m obs_4k_optimizer
+OBS 4K Optimizer - Package entrypoint voor `python -m obs_4k_optimizer`.
 """
 
-from obs_4k_optimizer.main import main
 import sys
+
+from .main import main
+
 
 if __name__ == "__main__":
     sys.exit(main())

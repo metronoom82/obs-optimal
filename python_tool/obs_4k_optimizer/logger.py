@@ -1,17 +1,16 @@
 """
 Gecentraliseerde logging-module voor OBS 4K Optimizer.
 
-Biedt een configureerbare logger met zowel console- als file-output,
-logrotatie en gestructureerde logformaten.
+Robuust tegen ontbrekende/alleen-lezen logmappen: de logger mag nooit crashen
+bij het importeren van een module.
 """
 
 import logging
 import logging.handlers
 import os
 from pathlib import Path
-from datetime import datetime
 
-from constants import (
+from .constants import (
     LOG_FILE_NAME,
     LOG_MAX_BYTES,
     LOG_BACKUP_COUNT,
@@ -21,137 +20,91 @@ from constants import (
 )
 
 
+def _default_log_dir() -> Path:
+    local_appdata = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if local_appdata:
+        return Path(local_appdata) / "OBS4KOptimizer" / "logs"
+    return Path.home() / ".local" / "share" / "OBS4KOptimizer" / "logs"
+
+
 class OptimizerLogger:
     """Gecentraliseerde logger voor de OBS 4K Optimizer applicatie."""
-    
-    _instance = None
-    _logger = None
-    
-    def __new__(cls, *args, **kwargs):
-        """Singleton-patroon - zorgt voor één logger instantie."""
-        if cls._instance is None:
-            cls._instance = super(OptimizerLogger, cls).__new__(cls)
-        return cls._instance
-    
+
     def __init__(
         self,
         log_dir: Path = None,
         log_level: int = logging.INFO,
-        console_output: bool = True,
+        console_output: bool = False,
     ) -> None:
-        r"""
-        Initialiseer de logger.
-        
-        Args:
-            log_dir: Directory voor logbestanden. Standaard: %LOCALAPPDATA%\OBS4KOptimizer\logs
-            log_level: Minimum log-level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
-            console_output: Of logs ook naar console gestuurd moeten worden
-        """
-        # Voorkom herinitialisatie bij singleton
-        if self._logger is not None:
-            return
-            
-        # Bepaal log-directory
-        if log_dir is None:
-            local_appdata = os.environ.get("LOCALAPPDATA", os.environ.get("APPDATA", "."))
-            log_dir = Path(local_appdata) / "OBS4KOptimizer" / "logs"
-        
-        self.log_dir = log_dir
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Maak logger aan
+        self.log_dir = Path(log_dir) if log_dir is not None else _default_log_dir()
         self._logger = logging.getLogger(APP_NAME)
         self._logger.setLevel(log_level)
-        self._logger.handlers = []  # Verwijder bestaande handlers
-        
-        # Voeg formatter toe
+        self._logger.propagate = False
+        self._logger.handlers = []
+
         formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
-        
-        # File handler met rotatie
-        log_file = self.log_dir / LOG_FILE_NAME
-        file_handler = logging.handlers.RotatingFileHandler(
-            log_file,
-            maxBytes=LOG_MAX_BYTES,
-            backupCount=LOG_BACKUP_COUNT,
-            encoding="utf-8",
-        )
-        file_handler.setLevel(log_level)
-        file_handler.setFormatter(formatter)
-        self._logger.addHandler(file_handler)
-        
-        # Console handler
+
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            log_file = self.log_dir / LOG_FILE_NAME
+            file_handler = logging.handlers.RotatingFileHandler(
+                log_file,
+                maxBytes=LOG_MAX_BYTES,
+                backupCount=LOG_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+            file_handler.setLevel(log_level)
+            file_handler.setFormatter(formatter)
+            self._logger.addHandler(file_handler)
+        except Exception:
+            # Vallen terug op alleen console/stderr als bestand-loggen niet kan.
+            self._logger.addHandler(logging.NullHandler())
+
         if console_output:
             console_handler = logging.StreamHandler()
             console_handler.setLevel(log_level)
             console_handler.setFormatter(formatter)
             self._logger.addHandler(console_handler)
-        
-        self._logger.info(f"{APP_NAME} logger geinitialiseerd")
-        self._logger.info(f"Logbestand: {log_file}")
-    
-    @property
-    def logger(self) -> logging.Logger:
-        """Retourneer de geconfigureerde logger."""
-        return self._logger
-    
-    def debug(self, msg: str, *args, **kwargs):
-        """Log debug-bericht."""
+
+        self._logger.info("%s logger geinitialiseerd", APP_NAME)
+
+    def debug(self, msg, *args, **kwargs):
         self._logger.debug(msg, *args, **kwargs)
-    
-    def info(self, msg: str, *args, **kwargs):
-        """Log info-bericht."""
+
+    def info(self, msg, *args, **kwargs):
         self._logger.info(msg, *args, **kwargs)
-    
-    def warning(self, msg: str, *args, **kwargs):
-        """Log waarschuwing."""
+
+    def warning(self, msg, *args, **kwargs):
         self._logger.warning(msg, *args, **kwargs)
-    
-    def error(self, msg: str, *args, **kwargs):
-        """Log fout."""
+
+    def error(self, msg, *args, **kwargs):
         self._logger.error(msg, *args, **kwargs)
-    
-    def critical(self, msg: str, *args, **kwargs):
-        """Log kritieke fout."""
+
+    def critical(self, msg, *args, **kwargs):
         self._logger.critical(msg, *args, **kwargs)
-    
+
+    def exception(self, msg, *args, **kwargs):
+        self._logger.exception(msg, *args, **kwargs)
+
     def get_log_file_path(self) -> Path:
-        """Retourneer het pad naar het huidige logbestand."""
         return self.log_dir / LOG_FILE_NAME
-    
+
     def get_recent_logs(self, count: int = 5) -> list:
-        """
-        Retourneer de laatste logregels.
-        
-        Args:
-            count: Aantal regels om te retourneren
-            
-        Returns:
-            Lijst met logregels
-        """
         log_file = self.get_log_file_path()
         if not log_file.exists():
             return []
-        
         try:
-            with open(log_file, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-                return lines[-count:] if len(lines) > count else lines
+            lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines(True)
+            return lines[-count:] if len(lines) > count else lines
         except Exception as e:
-            self._logger.error(f"Kon logbestand niet lezen: {e}")
+            self._logger.error("Kon logbestand niet lezen: %s", e)
             return []
 
 
-# Globale logger instantie
 _logger_instance = None
 
 
 def get_logger() -> OptimizerLogger:
-    """
-    Retourneer de globale logger instantie.
-    
-    Returns:
-        OptimizerLogger instantie
-    """
     global _logger_instance
     if _logger_instance is None:
         _logger_instance = OptimizerLogger()
@@ -163,17 +116,6 @@ def init_logger(
     log_level: int = logging.INFO,
     console_output: bool = True,
 ) -> OptimizerLogger:
-    """
-    Initialiseer de globale logger.
-    
-    Args:
-        log_dir: Directory voor logbestanden
-        log_level: Minimum log-level
-        console_output: Of logs naar console moeten
-        
-    Returns:
-        Geconfigureerde OptimizerLogger
-    """
     global _logger_instance
     _logger_instance = OptimizerLogger(
         log_dir=log_dir,

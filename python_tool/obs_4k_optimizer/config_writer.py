@@ -1,649 +1,866 @@
 """
-OBS-configuratie schrijver voor OBS 4K Optimizer.
+Schrijft OBS-configuraties naar een apart profiel en een kopie van de scene-collectie.
 
-Leest, maakt backups van, en schrijft OBS-configuratiebestanden
-om de optimale instellingen toe te passen.
+Harde veiligheidsregels:
+1. Als OBS draait (`utils.is_obs_running()` == True): `apply_all_settings` en elke
+   rollback-functie WEIGEREN onmiddellijk (`success=False`) zonder enig bestand of map
+   aan te maken of te wijzigen. Deze module sluit OBS NOOIT zelf af.
+2. Originele profielen en originele scene-collecties worden NOOIT overschreven of
+   verwijderd. We schrijven uitsluitend:
+      - een apart profiel '4K Optimizer' (`basic.ini` en `recordEncoder.json` daarin)
+      - een kopie-scene-collectie '4K Optimizer.json' (waarin `mixers` op audio-bronnen staan)
+      - [Basic] Profile / ProfileDir / SceneCollection / SceneCollectionFile in
+        OBS's gebruikersconfig (`user.ini` indien aanwezig, anders `global.ini`).
+3. Er wordt NOOIT een `record.ini` aangemaakt. OBS kent dat bestand niet; opname-encoder
+   instellingen staan in `recordEncoder.json` in de profielmap en [AdvOut] RecEncoder,
+   RecFormat2, RecTracks in `basic.ini` (broncode: AdvancedOutput.cpp en OBSBasicSettings.cpp).
+4. Voor elke schrijfrun wordt een echte manifest-gedreven back-up gemaakt in
+   `%LOCALAPPDATA%\\OBS4KOptimizer\\backups\\<YYYYMMDD_HHMMSS>\\` (met `manifest.json`).
+   Terugzetten herstelt de exacte bytes en verwijdert alleen bestanden die bij die run
+   zijn aangemaakt, zonder `rmtree` of `utils.copy_tree` (die op originele mappen werkt).
 """
 
-import os
-import shutil
-import configparser
 import json
+import shutil
+from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from constants import (
-    OBS_CONFIG_DIR,
-    OBS_BASIC_DIR,
-    OBS_PROFILES_DIR,
-    OBS_SCENES_DIR,
+from . import utils
+from .audio_setup import (
+    apply_audio_routing_to_scene_data,
+    build_audio_settings,
+    clean_track_names,
+    write_track_keys_into_advout,
+)
+from .constants import (
+    APP_NAME,
+    APP_VERSION,
     OBS_BASIC_INI,
-    OBS_RECORD_INI,
-    OBS_SERVICE_JSON,
-    ErrorCode,
+    OBS_RECORD_ENCODER_JSON,
+    TARGET_PROFILE_NAME,
+    TARGET_SCENE_COLLECTION_NAME,
 )
-from logger import get_logger
-from utils import (
-    get_obs_config_dir,
-    check_write_permission,
-    get_timestamp,
-    copy_tree,
-)
+from .logger import get_logger
+from .optimizer import validate_settings
+from .utils import ObsIni
 
 logger = get_logger()
 
-
-class ConfigWriterError(Exception):
-    """Custom exception voor configuratie-schrijffouten."""
-    pass
-
-
-def get_obs_config_dir() -> Path:
-    """
-    Bepaal de OBS-configuratie directory.
-    
-    Returns:
-        Path naar %APPDATA%/obs-studio
-    """
-    appdata = os.environ.get("APPDATA", ".")
-    return Path(appdata) / OBS_CONFIG_DIR
+OBS_RUNNING_MESSAGE = (
+    "OBS Studio is op dit moment actief. Sluit OBS Studio eerst volledig af en voer deze actie daarna opnieuw uit. "
+    "Er is niets gewijzigd of verwijderd."
+)
 
 
-def list_profiles(obs_dir: Optional[Path] = None) -> List[str]:
-    """
-    Lijst alle beschikbare OBS-profielen.
-    
-    Args:
-        obs_dir: OBS-configuratiemap
-        
-    Returns:
-        Lijst van profielnamen
-    """
-    if obs_dir is None:
-        obs_dir = get_obs_config_dir()
-    
-    profiles_dir = obs_dir / OBS_BASIC_DIR / OBS_PROFILES_DIR
-    if not profiles_dir.exists():
-        logger.warning("Geen OBS-profielmap gevonden")
-        return []
-    
-    profiles = []
-    for item in profiles_dir.iterdir():
-        if item.is_dir():
-            profiles.append(item.name)
-    
-    logger.info(f"Gevonden OBS-profielen: {profiles}")
-    return profiles
-
-
-def list_scenes(obs_dir: Optional[Path] = None) -> List[str]:
-    """
-    Lijst alle beschikbare OBS-scenes.
-    
-    Args:
-        obs_dir: OBS-configuratiemap
-        
-    Returns:
-        Lijst van scenenamen
-    """
-    if obs_dir is None:
-        obs_dir = get_obs_config_dir()
-    
-    scenes_dir = obs_dir / OBS_BASIC_DIR / OBS_SCENES_DIR
-    if not scenes_dir.exists():
-        logger.warning("Geen OBS-scenesmap gevonden")
-        return []
-    
-    scenes = []
-    for item in scenes_dir.iterdir():
-        if item.is_file() and item.suffix == ".json":
-            scenes.append(item.stem)
-    
-    return scenes
-
-
-def backup_config(obs_dir: Optional[Path] = None) -> Path:
-    """
-    Maak een backup van de huidige OBS-configuratie.
-    
-    Args:
-        obs_dir: OBS-configuratiemap
-        
-    Returns:
-        Pad naar backup-map
-        
-    Raises:
-        ConfigWriterError: Als backup mislukt
-    """
-    if obs_dir is None:
-        obs_dir = get_obs_config_dir()
-    
-    if not obs_dir.exists():
-        raise ConfigWriterError(
-            f"OBS-configuratiemap niet gevonden: {obs_dir}. "
-            "Start OBS eerst een keer om de configuratie aan te maken."
-        )
-    
-    # Maak backup-naam met timestamp
-    timestamp = get_timestamp()
-    backup_name = f"{OBS_CONFIG_DIR}-backup-{timestamp}"
-    backup_dir = obs_dir.parent / backup_name
-    
-    try:
-        logger.info(f"Backup maken: {obs_dir} -> {backup_dir}")
-        copy_tree(obs_dir, backup_dir)
-        logger.info(f"Backup gemaakt: {backup_dir}")
-        return backup_dir
-    except Exception as e:
-        error_msg = f"Backup mislukt: {e}"
-        logger.error(error_msg)
-        raise ConfigWriterError(error_msg)
-
-
-def rollback_config(backup_dir: Path, obs_dir: Optional[Path] = None) -> bool:
-    """
-    Herstel OBS-configuratie vanuit een backup.
-    
-    Args:
-        backup_dir: Pad naar backup-map
-        obs_dir: OBS-configuratiemap
-        
-    Returns:
-        True als rollback succesvol was
-    """
-    if obs_dir is None:
-        obs_dir = get_obs_config_dir()
-    
-    if not backup_dir.exists():
-        logger.error(f"Backup niet gevonden: {backup_dir}")
-        return False
-    
-    try:
-        # Verwijder huidige config
-        if obs_dir.exists():
-            shutil.rmtree(obs_dir)
-        
-        # Kopieer backup terug
-        copy_tree(backup_dir, obs_dir)
-        logger.info(f"Rollback uitgevoerd: {backup_dir} -> {obs_dir}")
-        return True
-    except Exception as e:
-        logger.error(f"Rollback mislukt: {e}")
-        return False
-
-
-def get_active_profile(obs_dir: Optional[Path] = None) -> str:
-    """
-    Bepaal het actieve OBS-profiel.
-    
-    Args:
-        obs_dir: OBS-configuratiemap
-        
-    Returns:
-        Naam van het actieve profiel
-    """
-    if obs_dir is None:
-        obs_dir = get_obs_config_dir()
-    
-    # Lees uit global.ini
-    global_ini = obs_dir / "global.ini"
-    if global_ini.exists():
-        config = configparser.ConfigParser()
-        try:
-            config.read(global_ini)
-            if "Basic" in config and "Profile" in config["Basic"]:
-                profile = config["Basic"]["Profile"]
-                logger.info(f"Actief profiel: {profile}")
-                return profile
-        except Exception as e:
-            logger.debug(f"Kon actief profiel niet lezen uit global.ini: {e}")
-    
-    # Fallback: gebruik eerste profiel
-    profiles = list_profiles(obs_dir)
-    if profiles:
-        return profiles[0]
-    
-    return "Untitled"
-
-
-def get_profile_dir(obs_dir: Optional[Path] = None, profile_name: Optional[str] = None) -> Path:
-    """
-    Bepaal de directory van een specifiek profiel.
-    
-    Args:
-        obs_dir: OBS-configuratiemap
-        profile_name: Profielnaam, of None voor actief profiel
-        
-    Returns:
-        Pad naar profiel-directory
-    """
-    if obs_dir is None:
-        obs_dir = get_obs_config_dir()
-    
-    if profile_name is None:
-        profile_name = get_active_profile(obs_dir)
-    
-    return obs_dir / OBS_BASIC_DIR / OBS_PROFILES_DIR / profile_name
-
-
-def write_basic_ini(
-    profile_dir: Path,
-    video_settings: Dict,
-) -> bool:
-    """
-    Schrijf video-instellingen naar basic.ini.
-    
-    Args:
-        profile_dir: Profiel-directory
-        video_settings: Video-instellingen dictionary
-        
-    Returns:
-        True als succesvol
-    """
-    ini_path = profile_dir / OBS_BASIC_INI
-    
-    try:
-        config = configparser.ConfigParser()
-        
-        # Lees bestaande config als die er is
-        if ini_path.exists():
-            config.read(ini_path)
-        
-        # Zorg dat secties bestaan
-        if "Video" not in config:
-            config["Video"] = {}
-        if "General" not in config:
-            config["General"] = {}
-        
-        # Parse resolutie
-        base_res = video_settings.get("base_res", "3840x2160")
-        output_res = video_settings.get("output_res", "3840x2160")
-        
-        base_w, base_h = base_res.split("x")
-        output_w, output_h = output_res.split("x")
-        fps = str(video_settings.get("fps", 60))
-        
-        # Schrijf video-sectie
-        config["Video"]["BaseCX"] = base_w
-        config["Video"]["BaseCY"] = base_h
-        config["Video"]["OutputCX"] = output_w
-        config["Video"]["OutputCY"] = output_h
-        config["Video"]["FPSType"] = "Common"
-        config["Video"]["FPSCommon"] = fps
-        config["Video"]["ScaleType"] = video_settings.get("downscale_filter", "Lanczos")
-        
-        # Schrijf naar bestand
-        with open(ini_path, "w", encoding="utf-8") as f:
-            config.write(f)
-        
-        logger.info(f"basic.ini geschreven: {base_res}@{fps}FPS")
-        return True
-        
-    except Exception as e:
-        logger.error(f"basic.ini schrijven mislukt: {e}")
-        return False
-
-
-def write_output_settings(
-    profile_dir: Path,
-    output_settings: Dict,
-) -> bool:
-    """
-    Schrijf output/encoder-instellingen naar record.ini.
-    
-    OBS slaat opname-instellingen op in record.ini (vanaf OBS 28+)
-    of in basic.ini onder [AdvOut] sectie.
-    
-    Args:
-        profile_dir: Profiel-directory
-        output_settings: Output-instellingen dictionary
-        
-    Returns:
-        True als succesvol
-    """
-    # OBS 28+ gebruikt record.ini
-    record_ini = profile_dir / OBS_RECORD_INI
-    # Oudere versies gebruiken basic.ini
-    basic_ini = profile_dir / OBS_BASIC_INI
-    
-    # Bepaal encoder-string voor OBS
-    encoder = output_settings.get("encoder", "nvenc_h264")
-    encoder_map = {
-        "nvenc_h264": "jim_nvenc",
-        "nvenc_hevc": "jim_hevc_nvenc",
-        "nvenc_av1": "jim_av1_nvenc",
-        "amf_h264": "amd_amf_h264",
-        "amf_hevc": "amd_amf_hevc",
-        "qsv_h264": "obs_qsv11",
-        "qsv_hevc": "obs_qsv11_hevc",
-        "x264": "obs_x264",
+def _result(
+    success: bool,
+    backup_dir: Optional[str] = None,
+    profile_dir: Optional[str] = None,
+    scene_collection: Optional[str] = None,
+    config_found: bool = False,
+    errors: Optional[List[str]] = None,
+    warnings: Optional[List[str]] = None,
+    steps: Optional[List[Dict[str, Any]]] = None,
+    scene_collection_path: Optional[str] = None,
+    created_profile_dir: Optional[bool] = None,
+) -> Dict[str, Any]:
+    errors = list(errors or [])
+    steps = list(steps or [])
+    return {
+        "success": bool(success),
+        "backup_dir": backup_dir,
+        "profile_dir": profile_dir,
+        "scene_collection": scene_collection,
+        "config_found": bool(config_found),
+        "errors": errors,
+        "warnings": list(warnings or []),
+        "steps": steps,
+        "error": errors[0] if errors else None,
+        "scene_collection_path": scene_collection_path,
+        "created_profile_dir": created_profile_dir,
     }
-    obs_encoder = encoder_map.get(str(encoder), "jim_nvenc")
-    
-    # Bouw de settings
-    settings = {
-        "RecEncoder": obs_encoder,
-        "RecRateControl": output_settings.get("rate_control", "CQP"),
-        "RecProfile": output_settings.get("profile", "high"),
-        "RecPreset": str(output_settings.get("preset", "p5")),
-        "RecKeyintSec": str(output_settings.get("keyint", 2)),
-        "RecFormat": output_settings.get("format", "mkv"),
+
+
+def _resolve_obs_dir(obs_dir: Optional[Path]) -> Path:
+    return Path(obs_dir) if obs_dir is not None else utils.get_obs_config_dir()
+
+
+def _is_config_initialized(obs_root: Path) -> Tuple[bool, Path]:
+    user_cfg = utils.get_user_ini_path(obs_root)
+    global_ini = obs_root / "global.ini"
+    if user_cfg.is_file() or global_ini.is_file():
+        return True, user_cfg
+    return False, user_cfg
+
+
+def _find_source_profile_dir(obs_root: Path, user_cfg: Path, profiles_root: Path) -> Optional[Path]:
+    """Vind de map van het huidige originele profiel (nooit ons eigen kopie-profiel als er alternatieven zijn)."""
+    chosen_dir_name: Optional[str] = None
+    if user_cfg.is_file():
+        ini = ObsIni.from_file(user_cfg)
+        dir_setting = ini.get("Basic", "ProfileDir") or ini.get("Basic", "Profile")
+        if dir_setting:
+            # Alleen de mapnaam gebruiken (veiligheid)
+            safe_name = Path(str(dir_setting)).name
+            candidate = profiles_root / safe_name
+            if (candidate / OBS_BASIC_INI).is_file():
+                return candidate
+
+    # Anders zoek een origineel profiel (niet onze doelmap '4K Optimizer')
+    if profiles_root.is_dir():
+        candidates = []
+        for p in sorted(profiles_root.iterdir(), key=lambda p: p.name.lower()):
+            if not p.is_dir() or p.name == TARGET_PROFILE_NAME:
+                continue
+            if (p / OBS_BASIC_INI).is_file():
+                candidates.append(p)
+        if candidates:
+            # Als er een profiel 'Untitled' of het enige is, neem de eerste alfabetisch.
+            return candidates[0]
+
+    fallback = profiles_root / TARGET_PROFILE_NAME
+    if (fallback / OBS_BASIC_INI).is_file():
+        return fallback
+    return None
+
+
+def _find_source_scene_file(obs_root: Path, user_cfg: Path, scenes_root: Path) -> Optional[Path]:
+    """Vind de scene-collectie JSON die hoort bij de huidige `SceneCollection` instelling."""
+    scene_name: Optional[str] = None
+    scene_file_setting: Optional[str] = None
+    if user_cfg.is_file():
+        ini = ObsIni.from_file(user_cfg)
+        raw_name = ini.get("Basic", "SceneCollection")
+        raw_file = ini.get("Basic", "SceneCollectionFile")
+        scene_name = str(raw_name).strip() if raw_name else None
+        scene_file_setting = str(raw_file).strip() if raw_file else None
+
+    if not scenes_root.is_dir():
+        return None
+
+    if scene_file_setting:
+        p = scenes_root / Path(scene_file_setting).name
+        if p.is_file():
+            return p
+
+    if scene_name:
+        p = scenes_root / f"{scene_name}.json"
+        if p.is_file():
+            return p
+        # Zoek op JSON 'name' veld (OBS doet dit ook in RefreshSceneCollectionCache)
+        for jf in sorted(scenes_root.glob("*.json")):
+            try:
+                data = json.loads(jf.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict) and str(data.get("name", "")).strip() == scene_name:
+                    return jf
+            except Exception:
+                continue
+
+    # Als er maar één scene-JSON is (of als enige bekende), pak die (tenzij het onze eigen kopie is).
+    all_scenes = sorted(
+        [jf for jf in scenes_root.glob("*.json") if jf.name != f"{TARGET_SCENE_COLLECTION_NAME}.json"]
+    )
+    if len(all_scenes) == 1:
+        return all_scenes[0]
+    return None
+
+
+def _apply_settings_to_basic_ini(
+    ini: ObsIni,
+    settings: Dict[str, Any],
+    audio_cfg: Dict[str, Any],
+) -> ObsIni:
+    """Schrijf alle echte OBS basic.ini keys voor ons profiel (zonder 'record.ini' onzin)."""
+    video = settings.get("video", {})
+    output = settings.get("output", {})
+
+    base_w, base_h = utils.parse_resolution(str(video.get("base_res", "3840x2160")))
+    out_w, out_h = utils.parse_resolution(str(video.get("output_res", video.get("base_res", "3840x2160"))))
+    fps = int(video.get("fps", 60))
+    scale_filter = str(video.get("downscale_filter", "lanczos")).lower()
+    if scale_filter not in ("lanczos", "bicubic", "area", "bilinear"):
+        scale_filter = "lanczos"
+
+    ini.set("General", "Name", TARGET_PROFILE_NAME)
+
+    ini.set("Video", "BaseCX", base_w)
+    ini.set("Video", "BaseCY", base_h)
+    ini.set("Video", "OutputCX", out_w)
+    ini.set("Video", "OutputCY", out_h)
+    ini.set("Video", "FPSType", 0)
+    ini.set("Video", "FPSCommon", fps)
+    ini.set("Video", "ScaleType", scale_filter)
+
+    # [Output] Mode=Advanced zodat OBS de [AdvOut] keys gebruikt.
+    ini.set("Output", "Mode", "Advanced")
+
+    # [AdvOut] — opname-instellingen (AdvancedOutput.cpp + OBSBasicSettings.cpp)
+    ini.set("AdvOut", "RecType", "Standard")
+    fmt = str(output.get("format", "mkv")).lower()
+    ini.set("AdvOut", "RecFormat2", fmt)
+    ini.set("AdvOut", "RecEncoder", str(output.get("obs_encoder", "obs_nvenc_h264_tex")))
+    ini.set("AdvOut", "RecRescaleRes", "")   # schaal al naar Video/OutputCX,OutputCY (geen dubbele rescale)
+    ini.set("AdvOut", "RecRescaleFilter", 0)  # OBS_SCALE_DISABLE voor extra encoder-rescale
+
+    # Audio-sporen: SampleRate, ChannelSetup ('Stereo'), RecTracks bitmask en TrackNName
+    ini.set("Audio", "SampleRate", int(audio_cfg["sample_rate"]))
+    ini.set("Audio", "ChannelSetup", "Stereo" if audio_cfg["channels"] == 2 else "Mono")
+    write_track_keys_into_advout(ini, audio_cfg)
+
+    # Belangrijk: verwijder in onze kopie eventuele verkeerde keys uit oude versies van dit profiel?
+    # Als source al onze 4K Optimizer kopie was met oude 'RecFormat'/'RecRateControl' — die zijn ongevaarlijk
+    # maar verwijderen van ons eigen profiel is netjes en maakt het leesbaar:
+    _remove_key_in_section(ini, "AdvOut", "RecFormat")
+    _remove_key_in_section(ini, "AdvOut", "RecRateControl")
+    _remove_key_in_section(ini, "AdvOut", "RecBitrate")
+    return ini
+
+
+def _remove_key_in_section(ini: ObsIni, section: str, key: str) -> None:
+    section_range = ini._find_section_range(section)
+    if section_range is None:
+        return
+    start, end = section_range
+    to_del: List[int] = []
+    for idx in range(start + 1, end):
+        line = ini.lines[idx]
+        stripped = line.lstrip()
+        if stripped.startswith("#") or "=" not in line:
+            continue
+        if line.split("=", 1)[0].strip() == key:
+            to_del.append(idx)
+    for idx in reversed(to_del):
+        del ini.lines[idx]
+
+
+def _create_backup(
+    target_files: List[Path],
+    backup_root: Optional[Path],
+    obs_root: Path,
+    profile_dir: Path,
+) -> Path:
+    """Maak exact één manifest-gedreven backupmap aan voor deze schrijfrun."""
+    root = Path(backup_root) if backup_root is not None else utils.get_backups_root()
+    root.mkdir(parents=True, exist_ok=True)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    candidate = root / stamp
+    counter = 1
+    while candidate.exists():
+        candidate = root / f"{stamp}_{counter}"
+        counter += 1
+
+    candidate.mkdir(parents=True)
+    files_dir = candidate / "files"
+    files_dir.mkdir(parents=True, exist_ok=True)
+
+    seen = set()
+    entries: List[Dict[str, Any]] = []
+    for idx, target in enumerate(target_files, 1):
+        target = Path(target)
+        key = str(target)
+        if key in seen:
+            continue
+        seen.add(key)
+        existed = target.is_file()
+        backup_file_path = ""
+        if existed:
+            dest_name = f"{idx:02d}_{target.name}"
+            dest = files_dir / dest_name
+            shutil.copyfile(target, dest)
+            # Bewaar paden relatief aan de backupmap in manifest.json zodat backups
+            # ook leesbaar blijven als %LOCALAPPDATA% verandert of de map verplaatst is.
+            backup_file_path = dest.relative_to(candidate).as_posix()
+        entries.append({
+            "path": str(target),
+            "existed_before": existed,
+            "backup_file": backup_file_path,
+        })
+
+    profile_existed = profile_dir.is_dir()
+    manifest = {
+        "tool": APP_NAME,
+        "version": APP_VERSION,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "obs_dir": str(obs_root),
+        "profile_dir": str(profile_dir),
+        "profile_dir_existed_before": profile_existed,
+        "files": entries,
     }
-    
-    # Voeg CQP of bitrate toe afhankelijk van rate control
-    rate_control = output_settings.get("rate_control", "CQP").upper()
-    if rate_control in ("CQP", "CRF"):
-        cqp = output_settings.get("cqp", 20)
-        if cqp is not None:
-            settings["RecCQLevel"] = str(cqp)
-    elif rate_control == "CBR":
-        bitrate = output_settings.get("bitrate", 25000)
-        if bitrate is not None:
-            settings["RecBitrate"] = str(bitrate)
-    
-    # Schrijf naar record.ini (OBS 28+)
-    if _write_ini_section(record_ini, "AdvOut", settings):
-        logger.info(f"record.ini geschreven: {encoder}, {rate_control}")
-        return True
-    
-    # Fallback: schrijf naar basic.ini
-    if _write_ini_section(basic_ini, "AdvOut", settings):
-        logger.info(f"basic.ini [AdvOut] geschreven: {encoder}, {rate_control}")
-        return True
-    
-    logger.error("Output-instellingen schrijven mislukt")
-    return False
-
-
-def write_audio_settings(
-    profile_dir: Path,
-    audio_settings: Dict,
-) -> bool:
-    """
-    Schrijf audio-instellingen naar basic.ini.
-    
-    Args:
-        profile_dir: Profiel-directory
-        audio_settings: Audio-instellingen dictionary
-        
-    Returns:
-        True als succesvol
-    """
-    ini_path = profile_dir / OBS_BASIC_INI
-    
-    try:
-        config = configparser.ConfigParser()
-        
-        if ini_path.exists():
-            config.read(ini_path)
-        
-        if "Audio" not in config:
-            config["Audio"] = {}
-        
-        # Schrijf audio-sectie
-        sample_rate = str(audio_settings.get("sample_rate", 48000))
-        channels = audio_settings.get("channels", 2)
-        
-        config["Audio"]["SampleRate"] = sample_rate
-        config["Audio"]["ChannelSetup"] = f"{channels}.0" if channels <= 2 else "2.1"
-        
-        # Schrijf naar bestand
-        with open(ini_path, "w", encoding="utf-8") as f:
-            config.write(f)
-        
-        logger.info(f"Audio-instellingen geschreven: {sample_rate}Hz, {channels} kanalen")
-        return True
-        
-    except Exception as e:
-        logger.error(f"Audio-instellingen schrijven mislukt: {e}")
-        return False
-
-
-def write_audio_tracks(
-    profile_dir: Path,
-    track_names: List[str],
-) -> bool:
-    """
-    Schrijf audiospoor-configuratie naar record.ini.
-    
-    Args:
-        profile_dir: Profiel-directory
-        track_names: Lijst van track-namen
-        
-    Returns:
-        True als succesvol
-    """
-    record_ini = profile_dir / OBS_RECORD_INI
-    basic_ini = profile_dir / OBS_BASIC_INI
-    
-    settings = {}
-    
-    # RecTracks: komma-gescheiden lijst van track-nummers
-    track_numbers = [str(i + 1) for i in range(len(track_names))]
-    settings["RecTracks"] = ",".join(track_numbers)
-    
-    # Track-namen
-    for i, name in enumerate(track_names, 1):
-        settings[f"Track{i}Name"] = name
-    
-    # Schrijf naar record.ini
-    if _write_ini_section(record_ini, "AdvOut", settings):
-        logger.info(f"Audiosporen geschreven: {track_names}")
-        return True
-    
-    # Fallback naar basic.ini
-    if _write_ini_section(basic_ini, "AdvOut", settings):
-        logger.info(f"Audiosporen geschreven naar basic.ini: {track_names}")
-        return True
-    
-    return False
-
-
-def _write_ini_section(ini_path: Path, section: str, settings: Dict) -> bool:
-    """
-    Schrijf een sectie naar een INI-bestand.
-    
-    Args:
-        ini_path: Pad naar INI-bestand
-        section: Sectie-naam
-        settings: Key-value pairs om te schrijven
-        
-    Returns:
-        True als succesvol
-    """
-    try:
-        config = configparser.ConfigParser()
-        
-        # Lees bestaande config
-        if ini_path.exists():
-            config.read(ini_path)
-        
-        # Zorg dat sectie bestaat
-        if section not in config:
-            config[section] = {}
-        
-        # Schrijf settings
-        for key, value in settings.items():
-            config[section][key] = str(value)
-        
-        # Maak directory aan als die niet bestaat
-        ini_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        # Schrijf naar bestand
-        with open(ini_path, "w", encoding="utf-8") as f:
-            config.write(f)
-        
-        return True
-        
-    except Exception as e:
-        logger.debug(f"INI schrijven mislukt voor {ini_path}: {e}")
-        return False
-
-
-def verify_config(profile_dir: Path) -> Tuple[bool, List[str]]:
-    """
-    Verifieer dat de configuratie correct geschreven is.
-    
-    Args:
-        profile_dir: Profiel-directory
-        
-    Returns:
-        Tuple van (is_geldig, foutmeldingen)
-    """
-    errors = []
-    
-    # Check of bestanden bestaan
-    basic_ini = profile_dir / OBS_BASIC_INI
-    record_ini = profile_dir / OBS_RECORD_INI
-    
-    if not basic_ini.exists():
-        errors.append(f"basic.ini niet gevonden: {basic_ini}")
-    
-    # Check of er daadwerkelijk waarden geschreven zijn
-    if basic_ini.exists():
-        config = configparser.ConfigParser()
-        config.read(basic_ini)
-        
-        if "Video" not in config:
-            errors.append("Video-sectie ontbreekt in basic.ini")
-        else:
-            required_keys = ["BaseCX", "BaseCY", "OutputCX", "OutputCY", "FPSCommon"]
-            for key in required_keys:
-                if key not in config["Video"]:
-                    errors.append(f"Video/{key} ontbreekt in basic.ini")
-    
-    # Check record.ini
-    if record_ini.exists():
-        config = configparser.ConfigParser()
-        config.read(record_ini)
-        
-        if "AdvOut" not in config:
-            errors.append("AdvOut-sectie ontbreekt in record.ini")
-        else:
-            if "RecEncoder" not in config["AdvOut"]:
-                errors.append("AdvOut/RecEncoder ontbreekt in record.ini")
-    
-    is_valid = len(errors) == 0
-    if is_valid:
-        logger.info("Configuratie verificatie geslaagd")
-    else:
-        logger.warning(f"Configuratie verificatie fouten: {errors}")
-    
-    return is_valid, errors
+    utils.atomic_write_bytes(
+        candidate / "manifest.json",
+        (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
+    logger.info("Back-up aangemaakt in %s (%d bestandspaden)", candidate, len(entries))
+    return candidate
 
 
 def apply_all_settings(
-    settings: Dict,
+    settings: Dict[str, Any],
     obs_dir: Optional[Path] = None,
-    profile_name: Optional[str] = None,
-) -> Dict:
+    backup_root: Optional[Path] = None,
+) -> Dict[str, Any]:
     """
-    Pas alle instellingen toe op OBS-configuratie.
-    
-    Voert de volledige configuratie-flow uit:
-    1. Bepaal profiel-directory
-    2. Schrijf basic.ini (video)
-    3. Schrijf record.ini (output/encoder)
-    4. Schrijf audio-instellingen
-    5. Schrijf audiosporen
-    6. Verifieer
-    
-    Args:
-        settings: Volledige instellingen-dictionary
-        obs_dir: OBS-configuratiemap
-        profile_name: Te gebruiken profiel, of None voor actief
-        
-    Returns:
-        Resultaat dictionary:
-            - success: Of alles succesvol was
-            - backup_dir: Pad naar backup
-            - profile_dir: Pad naar profiel
-            - errors: Lijst van foutmeldingen
-            - steps: Dict met status per stap
+    Pas OBS-instellingen toe in het aparte profiel '4K Optimizer' + kopie van de
+    huidige scene-collectie '4K Optimizer.json'.
+
+    Weigert direct (zonder bestanden aan te maken) zolang OBS Studio draait.
     """
-    result = {
-        "success": False,
-        "backup_dir": None,
-        "profile_dir": None,
-        "errors": [],
-        "steps": {},
-    }
-    
-    try:
-        # Bepaal directories
-        if obs_dir is None:
-            obs_dir = get_obs_config_dir()
-        
-        profile_dir = get_profile_dir(obs_dir, profile_name)
-        result["profile_dir"] = profile_dir
-        
-        logger.info(f"Start toepassen instellingen op profiel: {profile_dir.name}")
-        
-        # Stap 1: Backup
+    # 1. Harde blokkade voor OBS actief — vóór validatie en vóór elke map-aanmaak.
+    if utils.is_obs_running():
+        msg = OBS_RUNNING_MESSAGE
+        logger.warning("Apply geweigerd: OBS draait.")
+        return _result(
+            success=False,
+            config_found=False if obs_dir is None else _resolve_obs_dir(obs_dir).is_dir(),
+            errors=[msg],
+            steps=[{"name": "OBS-procescontrole", "success": False, "message": msg}],
+        )
+
+    obs_root = _resolve_obs_dir(obs_dir)
+    if not obs_root.is_dir():
+        msg = f"OBS configuratiemap is niet gevonden: {obs_root}. Start OBS eerst één keer en sluit het daarna af."
+        return _result(
+            success=False,
+            config_found=False,
+            errors=[msg],
+            steps=[{"name": "Configuratiemap controleren", "success": False, "message": msg}],
+        )
+
+    initialized, user_cfg_path = _is_config_initialized(obs_root)
+    if not initialized:
+        msg = (
+            f"OBS is nog niet geïnitialiseerd ({obs_root} bevat geen global.ini/user.ini). "
+            "Start OBS Studio één keer handmatig op en sluit het volledig af."
+        )
+        return _result(
+            success=False,
+            config_found=False,
+            errors=[msg],
+            steps=[{"name": "Configuratiemap controleren", "success": False, "message": msg}],
+        )
+
+    # 2. Instellingen valideren
+    ok, val_errors = validate_settings(settings)
+    if not ok:
+        return _result(
+            success=False,
+            config_found=True,
+            errors=["Instellingen zijn ongeldig: " + e for e in val_errors],
+            steps=[{"name": "Instellingen valideren", "success": False, "message": "Onvolledige of ongeldige instellingen"}],
+        )
+
+    steps: List[Dict[str, Any]] = []
+    warnings: List[str] = list(settings.get("warnings") or [])
+    audio_cfg = build_audio_settings(
+        base=settings.get("audio") if isinstance(settings.get("audio"), dict) else {}
+    )
+
+    profiles_root = utils.get_profiles_root(obs_root)
+    scenes_root = utils.get_scenes_root(obs_root)
+    profile_dir = profiles_root / TARGET_PROFILE_NAME
+    scene_file = scenes_root / f"{TARGET_SCENE_COLLECTION_NAME}.json"
+
+    source_profile_dir = _find_source_profile_dir(obs_root, user_cfg_path, profiles_root)
+    source_scene_file = _find_source_scene_file(obs_root, user_cfg_path, scenes_root)
+
+    if source_profile_dir is None and not (profile_dir / OBS_BASIC_INI).is_file():
+        warnings.append(
+            "Geen bestaand origineel OBS-profiel gevonden om als sjabloon te kopiëren; "
+            "er wordt een nieuw profiel '4K Optimizer' opgebouwd."
+        )
+    if source_scene_file is None:
+        warnings.append(
+            "Geen bestaande scene-collectie gevonden om te kopiëren; er wordt een lege kopie-scene-collectie "
+            "'4K Optimizer' aangemaakt waarin je handmatig bronnen kunt toevoegen."
+        )
+
+    # 3. Lees alle benodigde brondata in VOOR we iets aanmaken of wijzigen.
+    source_basic_path = (
+        source_profile_dir / OBS_BASIC_INI
+        if source_profile_dir is not None
+        else profile_dir / OBS_BASIC_INI
+    )
+    base_ini = ObsIni.from_file(source_basic_path) if source_basic_path.is_file() else ObsIni()
+    target_ini = _apply_settings_to_basic_ini(base_ini, settings, audio_cfg)
+
+    # recordEncoder.json (plat dict dat OBS direct naar obs_encoder_update geeft!)
+    source_rec_enc_path = (
+        source_profile_dir / OBS_RECORD_ENCODER_JSON
+        if source_profile_dir is not None
+        else profile_dir / OBS_RECORD_ENCODER_JSON
+    )
+    rec_enc_data: Dict[str, Any] = {}
+    if source_rec_enc_path.is_file():
         try:
-            backup_dir = backup_config(obs_dir)
-            result["backup_dir"] = backup_dir
-            result["steps"]["backup"] = True
-            logger.info("Stap 1/5: Backup gemaakt")
-        except ConfigWriterError as e:
-            result["steps"]["backup"] = False
-            result["errors"].append(f"Backup mislukt: {e}")
-            logger.error(f"Backup mislukt: {e}")
-            return result
-        
-        # Stap 2: Video-instellingen
-        video = settings.get("video", {})
-        if write_basic_ini(profile_dir, video):
-            result["steps"]["video"] = True
-            logger.info("Stap 2/5: Video-instellingen geschreven")
-        else:
-            result["steps"]["video"] = False
-            result["errors"].append("Video-instellingen schrijven mislukt")
-        
-        # Stap 3: Output/encoder-instellingen
-        output = settings.get("output", {})
-        if write_output_settings(profile_dir, output):
-            result["steps"]["output"] = True
-            logger.info("Stap 3/5: Output-instellingen geschreven")
-        else:
-            result["steps"]["output"] = False
-            result["errors"].append("Output-instellingen schrijven mislukt")
-        
-        # Stap 4: Audio-instellingen
-        audio = settings.get("audio", {})
-        if write_audio_settings(profile_dir, audio):
-            result["steps"]["audio"] = True
-            logger.info("Stap 4/5: Audio-instellingen geschreven")
-        else:
-            result["steps"]["audio"] = False
-            result["errors"].append("Audio-instellingen schrijven mislukt")
-        
-        # Stap 5: Audiosporen
-        track_names = audio.get("track_names", ["Microfoon", "Systeemgeluid", "Mix"])
-        if write_audio_tracks(profile_dir, track_names):
-            result["steps"]["tracks"] = True
-            logger.info("Stap 5/5: Audiosporen geschreven")
-        else:
-            result["steps"]["tracks"] = False
-            result["errors"].append("Audiosporen schrijven mislukt")
-        
-        # Verificatie
-        is_valid, verify_errors = verify_config(profile_dir)
-        if not is_valid:
-            result["errors"].extend(verify_errors)
-            logger.warning(f"Configuratie verificatie fouten: {verify_errors}")
-        
-        # Bepaal totaalresultaat
-        critical_steps = ["backup", "video", "output", "audio"]
-        result["success"] = all(result["steps"].get(step, False) for step in critical_steps)
-        
-        if result["success"]:
-            logger.info("Alle instellingen succesvol toegepast")
-        else:
-            logger.warning("Sommige stappen zijn mislukt")
-        
+            loaded = json.loads(source_rec_enc_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                rec_enc_data.update(loaded)
+        except Exception as e:
+            warnings.append(f"Bestaande recordEncoder.json kon niet gelezen worden ({e}); start met schone dict.")
+    # Merge met onze encoder-specifieke keys (zonder onbekende preset/cqp-key van andere encoder)
+    encoder_settings = settings["output"]["encoder_settings"]
+    if not isinstance(encoder_settings, dict):
+        return _result(
+            success=False, config_found=True, errors=["output.encoder_settings moet een dictionary zijn."]
+        )
+    rec_enc_data.update(encoder_settings)
+    rec_enc_data = _clean_record_encoder_dict(rec_enc_data, str(settings["output"]["obs_encoder"]))
+
+    target_rec_enc_path = profile_dir / OBS_RECORD_ENCODER_JSON
+
+    # Scene-collectie in geheugen kopiëren en mixers erop zetten
+    scene_data: Dict[str, Any]
+    if source_scene_file is not None and source_scene_file.is_file():
+        try:
+            loaded_scene = json.loads(source_scene_file.read_text(encoding="utf-8-sig"))
+            if not isinstance(loaded_scene, dict):
+                raise ValueError("Scene-collectie JSON is geen object")
+            scene_data = json.loads(json.dumps(loaded_scene, ensure_ascii=False))  # diepe JSON-kopie
+        except Exception as e:
+            warnings.append(f"Bron scene-collectie kon niet worden gelezen ({e}); gebruik lege collectie.")
+            scene_data = _empty_scene_dict()
+    else:
+        scene_data = _empty_scene_dict()
+
+    scene_data["name"] = TARGET_SCENE_COLLECTION_NAME
+    routing_stats = apply_audio_routing_to_scene_data(scene_data, audio_cfg)
+    logger.info("Audio routing in scene-kopie: %s", routing_stats)
+
+    # user.ini / global.ini in geheugen
+    global_ini = obs_root / "global.ini"
+    user_config_to_write: Path
+    ini_to_write: ObsIni
+    if user_cfg_path == global_ini:
+        user_config_to_write = global_ini
+        ini_to_write = ObsIni.from_file(global_ini) if global_ini.is_file() else ObsIni()
+    else:
+        # Er bestaat een apart user.ini (moderne OBS): werk daarin [Basic], en maak het niet aan als het ontbreekt.
+        user_config_to_write = user_cfg_path
+        ini_to_write = ObsIni.from_file(user_cfg_path) if user_cfg_path.is_file() else ObsIni()
+
+    ini_to_write.set_many(
+        "Basic",
+        {
+            "Profile": TARGET_PROFILE_NAME,
+            "ProfileDir": TARGET_PROFILE_NAME,
+            "SceneCollection": TARGET_SCENE_COLLECTION_NAME,
+            "SceneCollectionFile": f"{TARGET_SCENE_COLLECTION_NAME}.json",
+        },
+    )
+
+    # Doelbestanden voor manifest
+    target_files = [
+        user_config_to_write,
+        profile_dir / OBS_BASIC_INI,
+        target_rec_enc_path,
+        scene_file,
+    ]
+
+    # 4. Manifest-gedreven back-up maken (één backupmap per run)
+    try:
+        backup_dir = _create_backup(target_files, backup_root, obs_root, profile_dir)
     except Exception as e:
-        logger.error(f"Onverwachte fout bij toepassen instellingen: {e}")
-        result["errors"].append(str(e))
-    
+        msg = f"Back-up maken is mislukt, er is niets aan OBS gewijzigd: {e}"
+        logger.error(msg)
+        return _result(
+            success=False,
+            config_found=True,
+            errors=[msg],
+            steps=[{"name": "Back-up maken", "success": False, "message": msg}],
+        )
+
+    steps.append({
+        "name": "Back-up maken",
+        "success": True,
+        "message": f"Eerste staat bewaard in {backup_dir}",
+    })
+
+    # 5. Nu pas daadwerkelijk schrijven (met fout-afhandeling die bij mislukking meteen terugrolt!)
+    profile_existed_before = (profile_dir).is_dir()
+    try:
+        # Zorg dat de mappen bestaan
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        scenes_root.mkdir(parents=True, exist_ok=True)
+        target_ini.save(profile_dir / OBS_BASIC_INI)
+        utils.atomic_write_bytes(
+            target_rec_enc_path,
+            (json.dumps(rec_enc_data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+        )
+        utils.atomic_write_bytes(
+            scene_file,
+            (json.dumps(scene_data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+        )
+        ini_to_write.save(user_config_to_write)
+    except Exception as e:
+        msg = f"Schrijven naar OBS-bestanden mislukt: {e}. Er wordt automatisch teruggerold naar de back-up."
+        logger.error(msg)
+        rb = restore_from_backup(backup_dir, skip_running_check=False)
+        extra = "" if rb.get("success") else " Let op: automatische rollback gaf een fout: " + "; ".join(rb.get("errors", []))
+        return _result(
+            success=False,
+            backup_dir=str(backup_dir),
+            profile_dir=str(profile_dir),
+            scene_collection=TARGET_SCENE_COLLECTION_NAME,
+            config_found=True,
+            errors=[msg + extra],
+            steps=[{"name": "Configuratie schrijven", "success": False, "message": str(e)}],
+            scene_collection_path=str(scene_file),
+        )
+
+    steps.append({
+        "name": f"Profiel '{TARGET_PROFILE_NAME}' schrijven",
+        "success": True,
+        "message": f"basic.ini en recordEncoder.json geschreven in {profile_dir} (opgenomen opname-engine: {settings['output']['obs_encoder']}).",
+    })
+    steps.append({
+        "name": "Scene-collectie kopiëren en audio routeren",
+        "success": True,
+        "message": (
+            f"'{scene_file.name}' aangemaakt met {routing_stats['mic_sources']} microfoon-bron(nen) op mixers="
+            f"{routing_stats['mic_mixers']} en {routing_stats['desktop_sources']} systeemgeluid-bron(nen) op mixers="
+            f"{routing_stats['desktop_mixers']}. RecTracks={audio_cfg['rec_tracks']}."
+        ),
+    })
+    steps.append({
+        "name": "Profiel en scene-collectie activeren",
+        "success": True,
+        "message": f"[Basic] Profile='{TARGET_PROFILE_NAME}' en SceneCollection='{TARGET_SCENE_COLLECTION_NAME}' ingesteld in {user_config_to_write.name}.",
+    })
+
+    # 6. Verificatie op disk
+    ok_ver, ver_errors = verify_config(settings, obs_dir=obs_root)
+    steps.append({
+        "name": "Verificatie van geschreven instellingen",
+        "success": ok_ver,
+        "message": "Alle instellingen zijn teruggelezen en kloppen." if ok_ver else "Verificatie afwijkingen: " + "; ".join(ver_errors),
+    })
+
+    if not ok_ver:
+        # Rollback als we zelf onze geschreven instellingen niet kunnen verifiëren
+        rb = restore_from_backup(backup_dir, skip_running_check=False)
+        return _result(
+            success=False,
+            backup_dir=str(backup_dir),
+            profile_dir=str(profile_dir),
+            scene_collection=TARGET_SCENE_COLLECTION_NAME,
+            config_found=True,
+            errors=["Verificatie na schrijven is mislukt: " + "; ".join(ver_errors)] + (rb.get("errors") or []),
+            warnings=warnings,
+            steps=steps,
+            scene_collection_path=str(scene_file),
+        )
+
+    logger.info("Apply succesvol afgerond voor profiel %s", profile_dir)
+    return _result(
+        success=True,
+        backup_dir=str(backup_dir),
+        profile_dir=str(profile_dir),
+        scene_collection=TARGET_SCENE_COLLECTION_NAME,
+        config_found=True,
+        errors=[],
+        warnings=warnings,
+        steps=steps,
+        scene_collection_path=str(scene_file),
+        created_profile_dir=not profile_existed_before,
+    )
+
+
+def _empty_scene_dict() -> Dict[str, Any]:
+    return {
+        "name": TARGET_SCENE_COLLECTION_NAME,
+        "sources": [],
+        "groups": [],
+        "current_scene": "",
+    }
+
+
+def _clean_record_encoder_dict(data: Dict[str, Any], obs_encoder_id: str) -> Dict[str, Any]:
+    """
+    Zorg dat er geen duidelijk botsende kwaliteitskeys uit een andere encoder-familie
+    in recordEncoder.json blijven hangen (bijv. cqp op een CRF/ICQ encoder, of omgekeerd).
+    Bestaande encoder-specifieke opties zoals multipass/psychovisual_tuning blijven behouden.
+    """
+    out = dict(data)
+    # Rate control alleen overschreven via onze eigen keys, verwijder alleen bekende 'rat control' varianten
+    # die botsen met onze encoder's rate_control mode.
+    if obs_encoder_id == "obs_x264":
+        out.pop("cqp", None)
+        out.pop("icq_quality", None)
+    elif obs_encoder_id in ("obs_qsv11_v2", "obs_qsv11_hevc"):
+        out.pop("cqp", None)
+        out.pop("crf", None)
+    else:
+        out.pop("icq_quality", None)
+    return out
+
+
+def verify_config(
+    settings: Optional[Dict[str, Any]] = None,
+    obs_dir: Optional[Path] = None,
+    profile_dir: Optional[Path] = None,
+) -> Tuple[bool, List[str]]:
+    """Verifieer het geschreven '4K Optimizer' profiel door de echte bestanden te lezen."""
+    errors: List[str] = []
+    obs_root = _resolve_obs_dir(obs_dir)
+    p_dir = Path(profile_dir) if profile_dir is not None else (utils.get_profiles_root(obs_root) / TARGET_PROFILE_NAME)
+
+    basic_path = p_dir / OBS_BASIC_INI
+    rec_enc_path = p_dir / OBS_RECORD_ENCODER_JSON
+    if not basic_path.is_file():
+        return False, [f"Verwacht bestand ontbreekt: {basic_path}"]
+    if not rec_enc_path.is_file():
+        errors.append(f"recordEncoder.json ontbreekt in {p_dir}")
+
+    # Geen record.ini mag door onze tool zijn geschreven
+    if (p_dir / "record.ini").exists():
+        errors.append(f"Verboden onbestaand bestand 'record.ini' aanwezig in {p_dir}")
+
+    ini = ObsIni.from_file(basic_path)
+    if ini.get("General", "Name") != TARGET_PROFILE_NAME:
+        errors.append(f"[General] Name is '{ini.get('General', 'Name')}' in plaats van '{TARGET_PROFILE_NAME}'")
+    if ini.get("Output", "Mode") != "Advanced":
+        errors.append(f"[Output] Mode is niet Advanced (is: {ini.get('Output', 'Mode')})")
+
+    rec_encoder = ini.get("AdvOut", "RecEncoder")
+    rec_format2 = ini.get("AdvOut", "RecFormat2")
+    if not rec_encoder:
+        errors.append("[AdvOut] RecEncoder ontbreekt in basic.ini")
+    if not rec_format2:
+        errors.append("[AdvOut] RecFormat2 ontbreekt in basic.ini")
+
+    scene_file = utils.get_scenes_root(obs_root) / f"{TARGET_SCENE_COLLECTION_NAME}.json"
+    if not scene_file.is_file():
+        errors.append(f"Scene-kopie ontbreekt: {scene_file}")
+
+    if settings is not None:
+        out = settings.get("output", {})
+        vid = settings.get("video", {})
+        if rec_encoder and out.get("obs_encoder") and rec_encoder != out["obs_encoder"]:
+            errors.append(f"basic.ini RecEncoder ({rec_encoder}) komt niet overeen met {out['obs_encoder']}")
+        if rec_format2 and out.get("format") and rec_format2 != out["format"]:
+            errors.append(f"basic.ini RecFormat2 ({rec_format2}) komt niet overeen met {out['format']}")
+
+        try:
+            bw, bh = utils.parse_resolution(str(vid.get("base_res")))
+            ow, oh = utils.parse_resolution(str(vid.get("output_res")))
+            for key, exp in (("BaseCX", bw), ("BaseCY", bh), ("OutputCX", ow), ("OutputCY", oh)):
+                actual = ini.get("Video", key)
+                if actual != str(exp):
+                    errors.append(f"[Video] {key} is '{actual}' maar moet '{exp}' zijn")
+        except Exception as e:
+            errors.append(f"Kon resoluties niet controleren: {e}")
+
+        expected_rc_path = rec_enc_path
+        if expected_rc_path.is_file():
+            try:
+                es_disk = json.loads(expected_rc_path.read_text(encoding="utf-8-sig"))
+                for k, v in out.get("encoder_settings", {}).items():
+                    if es_disk.get(k) != v:
+                        errors.append(f"recordEncoder.json '{k}' is {es_disk.get(k)} maar moet {v} zijn")
+            except Exception as e:
+                errors.append(f"recordEncoder.json niet geldig JSON: {e}")
+
+        user_cfg = utils.get_user_ini_path(obs_root)
+        if user_cfg.is_file():
+            uini = ObsIni.from_file(user_cfg)
+            if uini.get("Basic", "ProfileDir") != TARGET_PROFILE_NAME:
+                errors.append(f"ProfileDir is niet '{TARGET_PROFILE_NAME}' in {user_cfg.name}")
+            if uini.get("Basic", "SceneCollection") != TARGET_SCENE_COLLECTION_NAME:
+                errors.append(f"SceneCollection is niet '{TARGET_SCENE_COLLECTION_NAME}' in {user_cfg.name}")
+        else:
+            errors.append(f"Geen user.ini/global.ini gevonden op {user_cfg}")
+
+    return len(errors) == 0, errors
+
+
+# =============================================================================
+# Back-ups en terugzetten (byte-identieke rollback)
+# =============================================================================
+
+def list_backups(backup_root: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Geef overzicht van geldige manifest-backups, nieuwste eerst."""
+    root = Path(backup_root) if backup_root is not None else utils.get_backups_root()
+    if not root.is_dir():
+        return []
+    result: List[Dict[str, Any]] = []
+    for sub in sorted(root.iterdir(), key=lambda p: p.name, reverse=True):
+        manifest_path = sub / "manifest.json"
+        if sub.is_dir() and manifest_path.is_file():
+            try:
+                meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+                created = str(meta.get("created_at", "")) or _pretty_stamp_from_id(sub.name)
+                profile_dir = str(meta.get("profile_dir", ""))
+                result.append({
+                    "id": sub.name,
+                    "name": sub.name,
+                    "created_at": created,
+                    "display_name": created.replace("T", " ") if "T" in created else created,
+                    "path": str(sub),
+                    "backup_dir": str(sub),
+                    "profile_dir": profile_dir,
+                    "profile_existed_before": meta.get("profile_dir_existed_before", False),
+                    "file_count": len(meta.get("files", [])),
+                })
+            except Exception:
+                continue
     return result
+
+
+def _pretty_stamp_from_id(name: str) -> str:
+    return name
+
+
+def _resolve_backup_dir(
+    backup_id: Optional[str] = None,
+    backup_dir: Optional[Any] = None,
+    backup_root: Optional[Path] = None,
+) -> Optional[Path]:
+    root = Path(backup_root) if backup_root is not None else utils.get_backups_root()
+
+    chosen: Optional[Path] = None
+    raw = backup_dir if backup_dir is not None else backup_id
+    if isinstance(raw, Path):
+        chosen = raw
+    elif isinstance(raw, str) and raw.strip():
+        p = Path(raw)
+        # Sta alleen mappen toe die binnen onze backups-root vallen OF een geldige eigen manifestmap zijn
+        # wanneer via CLI een volledig pad is meegegeven.
+        candidate = (root / p.name) if p.parent == Path(".") else p
+        chosen = candidate.resolve() if candidate.exists() else candidate
+
+    if chosen is None:
+        items = list_backups(root)
+        if not items:
+            return None
+        chosen = Path(items[0]["path"])
+
+    if chosen.is_file() and chosen.name == "manifest.json":
+        chosen = chosen.parent
+    return chosen
+
+
+def restore_from_backup(
+    backup_dir: Path,
+    skip_running_check: bool = False,
+) -> Dict[str, Any]:
+    """Herstel exact de bestanden uit `manifest.json` (byte-identiek)."""
+    if not skip_running_check and utils.is_obs_running():
+        return {
+            "success": False,
+            "restored": 0,
+            "deleted": 0,
+            "errors": [OBS_RUNNING_MESSAGE],
+            "message": OBS_RUNNING_MESSAGE,
+        }
+
+    backup_dir = Path(backup_dir)
+    manifest_path = backup_dir / "manifest.json"
+    if not manifest_path.is_file():
+        msg = f"Ongeldige back-up: geen manifest.json gevonden in {backup_dir}"
+        return {"success": False, "restored": 0, "deleted": 0, "errors": [msg], "message": msg}
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        msg = f"manifest.json kon niet gelezen worden: {e}"
+        return {"success": False, "restored": 0, "deleted": 0, "errors": [msg], "message": msg}
+
+    errors: List[str] = []
+    restored = 0
+    deleted = 0
+
+    # 1. Herstel bestanden die er eerst waren, en verwijder bestanden die door ons zijn toegevoegd.
+    #    Eerst verwijderen (items met existed_before=False), dan herstellen of andersom — beide zijn los van elkaar.
+    for entry in manifest.get("files", []):
+        path = Path(entry["path"])
+        existed_before = bool(entry.get("existed_before", False))
+        try:
+            if existed_before:
+                bf_rel = entry.get("backup_file") or ""
+                bf_path = backup_dir / bf_rel
+                if not bf_path.is_file():
+                    errors.append(f"Back-upbestand ontbreekt voor {path}: {bf_path}")
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(bf_path, path)
+                restored += 1
+            else:
+                if path.is_file() or path.is_symlink():
+                    path.unlink()
+                    deleted += 1
+                elif path.is_dir():
+                    # Nooit een map forceren via rmtree; laten staan met waarschuwing.
+                    errors.append(f"Verwachtte een bestand maar vond map bij rollback: {path} (ongemoeid gelaten)")
+        except Exception as e:
+            errors.append(f"Kon {path} niet herstellen/verwijderen: {e}")
+
+    # 2. Verwijder de profielmap '4K Optimizer' alleen als die door deze run gecreëerd was, en dan enkel via rmdir()
+    #    op een lege map (dus NOOIT recursief verwijderen!).
+    profile_dir_str = manifest.get("profile_dir")
+    if profile_dir_str and not manifest.get("profile_dir_existed_before", True):
+        pdir = Path(profile_dir_str)
+        try:
+            if pdir.is_dir() and not any(pdir.iterdir()):
+                pdir.rmdir()
+        except OSError:
+            # Map niet leeg: gebruiker heeft er eventueel zelf iets in aangepast/bijgezet -> laten staan!
+            pass
+
+    success = len(errors) == 0
+    message = (
+        f"Back-up hersteld ({restored} bestanden teruggezet, {deleted} aangemaakte bestanden verwijderd)."
+        if success
+        else "Back-up deels hersteld met fouten: " + "; ".join(errors)
+    )
+    return {
+        "success": success,
+        "restored": restored,
+        "deleted": deleted,
+        "errors": errors,
+        "message": message,
+        "backup_dir": str(backup_dir),
+    }
+
+
+def rollback_last_backup(
+    backup_id: Optional[str] = None,
+    backup_dir: Optional[Any] = None,
+    obs_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Rollback-functie voor CLI en API (accepteert optioneel backup-id of pad, anders de nieuwste back-up)."""
+    # Harde OBS-blokkade voorop
+    if utils.is_obs_running():
+        return {
+            "success": False,
+            "restored": 0,
+            "deleted": 0,
+            "errors": [OBS_RUNNING_MESSAGE],
+            "error": OBS_RUNNING_MESSAGE,
+            "message": OBS_RUNNING_MESSAGE,
+        }
+
+    chosen = _resolve_backup_dir(backup_id=backup_id, backup_dir=backup_dir)
+    if chosen is None or not chosen.is_dir():
+        msg = (
+            "Er zijn geen back-ups gevonden om terug te zetten. "
+            "Maak eerst de configuratie via 'Configuratie toepassen' toe."
+        )
+        return {
+            "success": False,
+            "restored": 0,
+            "deleted": 0,
+            "errors": [msg],
+            "error": msg,
+            "message": msg,
+        }
+
+    out = restore_from_backup(chosen)
+    out["error"] = out["errors"][0] if out.get("errors") else None
+    return out
+
+
+# Alias voor consistente naamgeving in tests/imports
+restore_config = rollback_last_backup
+rollback_config = rollback_last_backup
