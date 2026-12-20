@@ -1,0 +1,9 @@
+# Development en build-afhankelijkheden voor OBS 4K Optimizer
+# Installeer met: pip install -r requirements-dev.txt
+
+-r requirements.txt
+
+pytest>=7.0
+pytest-cov>=4.0
+httpx>=0.24.0
+pyinstaller>=5.0

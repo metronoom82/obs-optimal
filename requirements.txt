@@ -1,0 +1,16 @@
+# OBS 4K Optimizer - Runtime-afhankelijkheden
+# Installeer met: pip install -r requirements.txt
+
+# Webdashboard + API
+fastapi>=0.100.0
+uvicorn>=0.23.0
+
+# Systeem-informatie (CPU/RAM en OBS procesdetectie)
+psutil>=5.9.0
+
+# Optionele Windows-specifieke hardware-detectie (alleen op Windows geinstalleerd!)
+wmi>=1.5.0; sys_platform == "win32"
+pywin32>=304; sys_platform == "win32"
+
+# OBS WebSocket client (optioneel, voor live-testfuncties)
+obsws-python>=1.5.0

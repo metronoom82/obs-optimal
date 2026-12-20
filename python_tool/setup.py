@@ -1,39 +1,40 @@
 """
 Setup script voor OBS 4K Optimizer.
 
-Installeer met:
+Installeer vanuit de map `python_tool`:
     pip install .
 
 Of in development modus:
-    pip install -e .
+    pip install -e . -r requirements-dev.txt
 """
 
-from setuptools import setup, find_packages
 from pathlib import Path
 
-# Lees README
-readme_path = Path(__file__).parent / "README.md"
+from setuptools import find_packages, setup
+
+here = Path(__file__).resolve().parent
+
+readme_path = here / "README.md"
 long_description = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
 
-# Lees requirements
-requirements_path = Path(__file__).parent / "requirements.txt"
+requirements_path = here / "requirements.txt"
 install_requires = []
 if requirements_path.exists():
-    with open(requirements_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                install_requires.append(line)
+    for raw_line in requirements_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line and not line.startswith("#") and not line.startswith("-"):
+            install_requires.append(line)
 
 setup(
     name="obs-4k-optimizer",
     version="1.0.0",
-    description="Automatische 4K-opname configuratie voor OBS Studio",
+    description="Automatische 4K-opname configuratie voor OBS Studio (apart profiel + scene-kopie)",
     long_description=long_description,
     long_description_content_type="text/markdown",
     author="OBS 4K Optimizer Team",
-    url="https://github.com/jouw-repo/obs-4k-optimizer",
-    packages=find_packages(),
+    url="https://github.com/metronoom82/obs-optimal",
+    packages=find_packages(where=str(here)),
+    package_dir={"": str(here)},
     include_package_data=True,
     package_data={
         "obs_4k_optimizer": ["assets/*"],
@@ -64,7 +65,7 @@ setup(
     ],
     keywords="obs studio 4k recording streaming video encoding hardware optimization",
     project_urls={
-        "Bug Reports": "https://github.com/jouw-repo/obs-4k-optimizer/issues",
-        "Source": "https://github.com/jouw-repo/obs-4k-optimizer",
+        "Bug Reports": "https://github.com/metronoom82/obs-optimal/issues",
+        "Source": "https://github.com/metronoom82/obs-optimal",
     },
 )
