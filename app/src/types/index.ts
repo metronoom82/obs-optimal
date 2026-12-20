@@ -1,4 +1,4 @@
-// Hardware-informatie types
+// Type-definities die exact overeenkomen met de FastAPI-backend (api_server.py / optimizer.py)
 
 export interface CPUInfo {
   name: string;
@@ -22,6 +22,7 @@ export interface GPUInfo {
   vram_mb: number;
   driver_version: string;
   load_percent: number;
+  source?: string;
 }
 
 export interface OSInfo {
@@ -46,73 +47,122 @@ export interface SystemScan {
   encoders: string[];
   codecs: CodecSupport;
   obs_installation: string | null;
+  obs_executable?: string | null;
   obs_version: string | null;
+  obs_config_dir?: string;
+  obs_config_found?: boolean;
+  obs_running?: boolean;
+  obs_profiles?: string[];
+  obs_scenes?: string[];
   profile: string;
+  warnings?: string[];
 }
-
-// OBS-instellingen types
 
 export interface VideoSettings {
   base_res: string;
   output_res: string;
   fps: number;
   downscale_filter: string;
+  color_space?: string;
+  color_range?: string;
 }
 
 export interface OutputSettings {
   encoder: string;
+  obs_encoder: string;
   rate_control: string;
   cqp: number | null;
+  crf: number | null;
+  icq_quality: number | null;
   bitrate: number | null;
-  preset: string;
-  profile: string;
-  keyint: number;
+  estimated_bitrate_kbps?: number;
+  preset: string | null;
+  profile: string | null;
+  keyint_sec: number;
   format: string;
+  encoder_settings: Record<string, string | number>;
 }
 
 export interface AudioSettings {
   sample_rate: number;
   channels: number;
   num_tracks: number;
+  include_mix: boolean;
   track_names: string[];
+  rec_tracks?: number;
+  mic_mixers?: number;
+  desktop_mixers?: number;
+  channel_setup?: string;
 }
 
 export interface OptimizedSettings {
+  profile: string;
+  profile_label?: string;
+  description?: string;
   video: VideoSettings;
   output: OutputSettings;
   audio: AudioSettings;
-  profile: {
-    level: string;
-    description: string;
-  };
   estimated_size_gb_per_hour: number;
+  warnings?: string[];
 }
 
-// Configuratie types
-
-export interface ConfigStep {
+export interface StepResult {
   name: string;
-  status: 'pending' | 'running' | 'success' | 'error';
-  message?: string;
+  success: boolean;
+  message: string;
 }
 
 export interface ConfigResult {
   success: boolean;
   backup_dir: string | null;
-  profile_dir: string;
+  profile_dir: string | null;
+  scene_collection: string | null;
+  scene_collection_path?: string | null;
+  config_found: boolean;
   errors: string[];
-  steps: Record<string, boolean>;
+  warnings?: string[];
+  steps: StepResult[];
+  error?: string | null;
 }
 
-// App-state types
+export interface RollbackResult {
+  success: boolean;
+  restored?: number;
+  deleted?: number;
+  errors: string[];
+  message?: string;
+  error?: string | null;
+}
 
-export type AppStep = 'home' | 'scan' | 'optimize' | 'configure' | 'audio' | 'complete';
+export interface AudioPreferences {
+  include_mix: boolean;
+  track_names: string[];
+}
 
-export interface AppState {
-  currentStep: AppStep;
-  scanResult: SystemScan | null;
-  settings: OptimizedSettings | null;
-  configResult: ConfigResult | null;
-  isLoading: boolean;
-  error: string | null;
+export interface AudioSaveResponse extends AudioPreferences {
+  success: boolean;
+}
+
+export interface ApiStatus {
+  name: string;
+  version: string;
+  obs_running: boolean;
+  obs_config_dir?: string;
+  obs_config_found?: boolean;
+  backups_count?: number;
+  target_profile?: string;
+}
+
+export interface BackupInfo {
+  id: string;
+  created_at: string;
+  path: string;
+  file_count?: number;
+}
+
+export interface OptimizePreferences {
+  profile?: string;
+  target_resolution?: string;
+  target_fps?: number;
+  record_format?: string;
 }

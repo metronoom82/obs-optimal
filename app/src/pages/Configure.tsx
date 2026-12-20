@@ -1,271 +1,351 @@
-import { useState } from 'react'
-import { useNavigate, useLocation } from 'react-router'
-import { 
-  ArrowRight,
-  CheckCircle2,
-  AlertCircle,
-  RotateCw,
-  Save,
-  Shield,
-  FolderOpen,
-  FileCheck,
-  Monitor
-} from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Progress } from '@/components/ui/progress'
-import { Badge } from '@/components/ui/badge'
-import { cn } from '@/lib/utils'
-import type { OptimizedSettings } from '@/types'
-
-interface ConfigStep {
-  id: string
-  label: string
-  icon: any
-  status?: 'pending' | 'running' | 'success' | 'error'
-  description?: string
-}
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { Settings, ShieldCheck, AlertTriangle, RotateCcw, ArrowRight, ArrowLeft, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useApp } from '@/hooks/useApp';
+import { syncAudioIntoSettings } from '@/lib/audioHelpers';
+import type { BackupInfo, ConfigResult, OptimizedSettings, RollbackResult } from '@/types';
 
 export default function Configure() {
-  const navigate = useNavigate()
-  const location = useLocation()
-  const settings = location.state?.settings as OptimizedSettings | undefined
-  const [isConfiguring, setIsConfiguring] = useState(false)
-  const [isComplete, setIsComplete] = useState(false)
-  const [_error, setError] = useState('')
-  const [currentStepIndex, setCurrentStepIndex] = useState(0)
+  const navigate = useNavigate();
+  const { settings, setSettings, audioPrefs, setAudioPrefs, configResult, setConfigResult, status, refreshStatus } = useApp();
+  const [isApplying, setIsApplying] = useState(false);
+  const [isRollingBack, setIsRollingBack] = useState(false);
+  const [networkError, setNetworkError] = useState<string | null>(null);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [rollbackResult, setRollbackResult] = useState<RollbackResult | null>(null);
 
-  const defaultSteps: ConfigStep[] = [
-    { id: 'backup', label: 'Backup huidige configuratie', icon: Shield },
-    { id: 'video', label: 'Video-instellingen toepassen', icon: Monitor },
-    { id: 'output', label: 'Output-instellingen toepassen', icon: Save },
-    { id: 'audio', label: 'Audio-sporen configureren', icon: FileCheck },
-    { id: 'restart', label: 'Configuratie opslaan', icon: FolderOpen },
-  ]
-
-  const [steps, setSteps] = useState<ConfigStep[]>(defaultSteps)
-
-  const runConfiguration = async () => {
-    if (!settings) return
-    
-    setIsConfiguring(true)
-    setIsComplete(false)
-    setSteps(defaultSteps.map(s => ({ ...s, status: 'pending' as const })))
-    setCurrentStepIndex(0)
-
-    for (let i = 0; i < defaultSteps.length; i++) {
-      setCurrentStepIndex(i)
-      setSteps(prev => prev.map((s, idx) => 
-        idx === i ? { ...s, status: 'running' as const } : s
-      ))
-      
-      if (i === defaultSteps.length - 1) {
-        // Laatste stap: echte API call
-        try {
-          const res = await fetch('http://localhost:8090/api/apply', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(settings)
-          })
-          const data = await res.json()
-          if (!res.ok || !data.success) throw new Error(data.detail || 'Apply failed')
-        } catch (err: any) {
-          setSteps(prev => prev.map((s, idx) => 
-            idx === i ? { ...s, status: 'error' as const } : s
-          ))
-          setError('Toepassen mislukt: ' + err.message)
-          setIsConfiguring(false)
-          return
-        }
-      } else {
-        await new Promise(r => setTimeout(r, 800))
+  const loadBackups = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/backups', { headers: { Accept: 'application/json' } });
+      if (resp.ok) {
+        const list = (await resp.json()) as BackupInfo[];
+        setBackups(list);
       }
-      
-      setSteps(prev => prev.map((s, idx) => 
-        idx === i ? { ...s, status: 'success' as const } : s
-      ))
+    } catch {
+      // stil blijven; hoofdflow wordt niet door backups-lijst geblokkeerd
     }
+  }, []);
 
-    setIsConfiguring(false)
-    setIsComplete(true)
-  }
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void refreshStatus();
+      void loadBackups();
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [refreshStatus, loadBackups]);
 
-  const progress = isConfiguring 
-    ? Math.round((currentStepIndex / steps.length) * 100)
-    : isComplete ? 100 : 0
+  const applySettings = async () => {
+    if (!settings) return;
+    setIsApplying(true);
+    setNetworkError(null);
+    setRollbackResult(null);
+    setConfigResult(null);
+    try {
+      // Haal de laatst opgeslagen audio-voorkeuren (Audio Setup pagina) op zodat die
+      // ook meekomen als je daar pas later naar toe bent geweest.
+      const synced = await syncAudioIntoSettings(settings, audioPrefs);
+      setSettings(synced);
+      setAudioPrefs({
+        include_mix: synced.audio.include_mix,
+        track_names: synced.audio.track_names,
+      });
+
+      const resp = await fetch('/api/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(synced as OptimizedSettings),
+      });
+      const data = (await resp.json()) as ConfigResult;
+      if (!resp.ok) {
+        throw new Error(`De server gaf een fout terug (HTTP ${resp.status}).`);
+      }
+      setConfigResult(data);
+      await refreshStatus();
+      void loadBackups();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setNetworkError(
+        `Verbinding met de server mislukt tijdens toepassen: ${msg}. Er is mogelijk niets gewijzigd; controleer het servervenster.`,
+      );
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
+  const rollback = async (backupId?: string) => {
+    setIsRollingBack(true);
+    setNetworkError(null);
+    try {
+      const body = backupId ? JSON.stringify({ backup_id: backupId }) : '{}';
+      const resp = await fetch('/api/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body,
+      });
+      const data = (await resp.json()) as RollbackResult;
+      setRollbackResult(data);
+      await refreshStatus();
+      void loadBackups();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setNetworkError(`Verbinding mislukt bij terugzetten van back-up: ${msg}`);
+    } finally {
+      setIsRollingBack(false);
+    }
+  };
+
+  const obsRunning = Boolean(status?.obs_running);
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-foreground">Configuratie Toepassen</h1>
-        <p className="text-muted-foreground mt-1">
-          Pas de berekende instellingen toe op OBS Studio
-        </p>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight">Stap 3 — Configuratie toepassen</h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Maakt een back-up en schrijft een apart profiel <strong className="text-foreground">4K Optimizer</strong> en kopie-scene-collectie <strong className="text-foreground">4K Optimizer.json</strong>.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => navigate('/optimize')}>
+            <ArrowLeft className="w-4 h-4 mr-2" /> Terug naar Optimalisatie
+          </Button>
+          <Button variant="outline" onClick={() => navigate('/audio')}>
+            Audio Setup bekijken
+          </Button>
+        </div>
       </div>
 
-      {!isComplete ? (
-        <>
-          {/* Waarschuwing */}
-          <Card className="card-glass border-amber-500/20">
-            <CardContent className="p-5">
-              <div className="flex items-start gap-3">
-                <Shield className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
-                <div>
-                  <h3 className="text-sm font-semibold text-foreground mb-1">Veiligheidswaarschuwing</h3>
-                  <p className="text-sm text-muted-foreground">
-                    Er wordt eerst een automatische backup gemaakt van je huidige OBS-configuratie. 
-                    Je kunt altijd terugkeren via de backup-herstelfunctie.
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+      {/* Live OBS-status waarschuwing */}
+      {obsRunning && (
+        <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+          <div className="space-y-1 text-xs">
+            <p className="font-semibold text-amber-200 text-sm">OBS Studio is op dit moment actief — toepassen is geblokkeerd!</p>
+            <p className="text-amber-100/90 leading-relaxed">
+              Sluit OBS Studio volledig af via het OBS-menu (of de juiste sluitknop). Deze optimizer sluit OBS NOOIT zelf af
+              en weigert netjes (`success=false`) elke poging om bestanden te wijzigen zolang OBS draait.
+              Je originele profiel en scènes blijven zo gewoon ongemoeid.
+            </p>
+            <Button size="sm" variant="outline" className="mt-2" onClick={() => void refreshStatus()}>
+              Status opnieuw controleren
+            </Button>
+          </div>
+        </div>
+      )}
 
-          {/* Configuratiestappen */}
-          <Card className="card-glass">
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between mb-6">
-                <h3 className="text-sm font-semibold text-foreground">Configuratiestappen</h3>
-                <span className="text-xs text-muted-foreground">
-                  {steps.filter(s => s.status === 'success').length} / {steps.length}
-                </span>
-              </div>
-              
-              <div className="space-y-2">
-                {steps.map((step) => (
-                  <div 
-                    key={step.id}
-                    className={cn(
-                      "flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-300",
-                      step.status === 'success' && "bg-emerald-500/5 border border-emerald-500/10",
-                      step.status === 'running' && "bg-primary/5 border border-primary/10",
-                      step.status === 'pending' && "bg-muted/20 border border-transparent",
-                      step.status === 'error' && "bg-red-500/5 border border-red-500/10",
-                    )}
-                  >
-                    {step.status === 'success' && (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
-                    )}
-                    {step.status === 'running' && (
-                      <RotateCw className="w-5 h-5 text-primary animate-spin flex-shrink-0" />
-                    )}
-                    {step.status === 'pending' && (
-                      <div className="w-5 h-5 rounded-full border-2 border-muted-foreground/20 flex-shrink-0" />
-                    )}
-                    {step.status === 'error' && (
-                      <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0" />
-                    )}
-                    
-                    <div className="flex-1">
-                      <p className={cn(
-                        "text-sm font-medium",
-                        step.status === 'success' && "text-emerald-400",
-                        step.status === 'running' && "text-primary",
-                        step.status === 'pending' && "text-foreground",
-                        step.status === 'error' && "text-red-400",
-                      )}>
-                        {step.label}
-                      </p>
-                      <p className="text-xs text-muted-foreground">{step.description}</p>
-                    </div>
-                    
-                    {step.status === 'success' && (
-                      <Badge className="bg-emerald-500/10 text-emerald-400 border-emerald-500/20 text-xs">
-                        Klaar
-                      </Badge>
-                    )}
-                    {step.status === 'running' && (
-                      <Badge className="bg-primary/10 text-primary border-primary/20 text-xs animate-pulse">
-        Bezig...
-                      </Badge>
-                    )}
-                  </div>
-                ))}
-              </div>
-              
-              {/* Voortgangsbalk */}
-              <div className="mt-6">
-                <Progress value={progress} className="h-2" />
-              </div>
-            </CardContent>
-          </Card>
+      {networkError && (
+        <div className="rounded-xl border border-destructive/50 bg-destructive/10 p-4 text-xs text-foreground space-y-1">
+          <p className="font-semibold text-sm text-destructive">Fout bij communicatie met server</p>
+          <p>{networkError}</p>
+        </div>
+      )}
 
-          {/* Actieknop */}
-          <div className="flex justify-end">
-            <Button 
-              size="lg" 
-              onClick={runConfiguration}
-              disabled={isConfiguring}
-              className="gradient-primary text-primary-foreground font-semibold disabled:opacity-50"
+      {/* Uitleg wat er gemaakt wordt */}
+      <div className="card-glass rounded-2xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="space-y-2">
+          <p className="font-semibold text-sm text-foreground flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" /> Wat deze actie wel doet
+          </p>
+          <ul className="space-y-1.5 text-muted-foreground list-disc pl-4">
+            <li>Maakt een manifest-back-up in <code className="text-foreground">%LOCALAPPDATA%\OBS4KOptimizer\backups\...</code>.</li>
+            <li>Kopieert je huidige profiel naar <code className="text-foreground">basic/profiles/4K Optimizer</code> en past daar video, encoder en audio aan.</li>
+            <li>Schrijft <code className="text-foreground">recordEncoder.json</code> in die 4K Optimizer profielmap (geen record.ini!).</li>
+            <li>Kopieert je actieve scene-collectie naar <code className="text-foreground">basic/scenes/4K Optimizer.json</code> met audio <code className="text-foreground">mixers</code>.</li>
+            <li>Stelt OBS zo in dat bij het starten het nieuwe profiel en de nieuwe scene-collectie actief zijn.</li>
+          </ul>
+        </div>
+        <div className="space-y-2">
+          <p className="font-semibold text-sm text-foreground">Wat ongemoeid blijft</p>
+          <ul className="space-y-1.5 text-muted-foreground list-disc pl-4">
+            <li>De <code className="text-foreground">basic.ini</code> en <code className="text-foreground">recordEncoder.json</code> van je originele profielen.</li>
+            <li>De originele scene-collectie JSON-bestanden (<code className="text-foreground">Original.json</code> enz.).</li>
+            <li>Het OBS-proces zelf (deze tool stopt of herstart OBS nooit).</li>
+          </ul>
+        </div>
+      </div>
+
+      {!settings ? (
+        <div className="card-glass rounded-2xl p-8 text-center space-y-4">
+          <p className="text-sm font-medium">Er zijn nog geen berekende instellingen beschikbaar voor deze stap.</p>
+          <p className="text-xs text-muted-foreground">
+            Voer eerst een systeemscan en optimalisatie uit, of ga naar het tabblad Optimalisatie om de instellingen te berekenen.
+          </p>
+          <div className="flex justify-center gap-3">
+            <Button onClick={() => navigate('/scan')}>Start systeemscan</Button>
+            <Button variant="outline" onClick={() => navigate('/optimize')}>Direct instellingen berekenen</Button>
+          </div>
+        </div>
+      ) : (
+        <div className="card-glass rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 className="font-semibold text-base flex items-center gap-2">
+                <Settings className="w-4 h-4 text-primary" /> Klaar om toe te passen
+              </h3>
+              <p className="text-xs text-muted-foreground mt-1">
+                {settings.output.obs_encoder} · {settings.video.output_res} @ {settings.video.fps} FPS · {settings.output.format.toUpperCase()} · {settings.audio.num_tracks} audiosporen (RecTracks={settings.audio.rec_tracks ?? (settings.audio.include_mix ? 7 : 3)})
+              </p>
+            </div>
+            <Button
+              onClick={() => void applySettings()}
+              disabled={isApplying || isRollingBack || obsRunning}
+              className="gradient-primary text-primary-foreground font-semibold glow-primary"
+              size="lg"
             >
-              {isConfiguring ? (
+              {isApplying ? (
                 <>
-                  <RotateCw className="w-4 h-4 mr-2 animate-spin" />
-                  Configureren...
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Bezig met back-up maken en schrijven...
                 </>
               ) : (
-                <>
-                  <Save className="w-4 h-4 mr-2" />
-                  Configuratie Toepassen
-                </>
+                'Back-up maken & Configuratie toepassen'
               )}
             </Button>
           </div>
-        </>
-      ) : (
-        <>
-          {/* Succes weergave */}
-          <Card className="card-glass border-emerald-500/20">
-            <CardContent className="p-10 flex flex-col items-center text-center">
-              <div className="w-20 h-20 rounded-full bg-emerald-500/10 border-2 border-emerald-500/20 flex items-center justify-center mb-6">
-                <CheckCircle2 className="w-10 h-10 text-emerald-400" />
-              </div>
-              <h2 className="text-2xl font-bold text-foreground mb-2">
-                Configuratie Voltooid!
-              </h2>
-              <p className="text-muted-foreground max-w-md mb-6">
-                Alle instellingen zijn succesvol toegepast op OBS Studio. 
-                Start OBS opnieuw om de wijzigingen te laden.
-              </p>
-              
-              <div className="grid grid-cols-2 gap-4 w-full max-w-md mb-6">
-                <div className="bg-muted/50 rounded-lg p-4 text-center">
-                  <FolderOpen className="w-5 h-5 text-primary mx-auto mb-2" />
-                  <p className="text-xs text-muted-foreground">Backup</p>
-                  <p className="text-sm font-mono text-foreground">obs-studio-backup-...</p>
-                </div>
-                <div className="bg-muted/50 rounded-lg p-4 text-center">
-                  <FileCheck className="w-5 h-5 text-primary mx-auto mb-2" />
-                  <p className="text-xs text-muted-foreground">Profiel</p>
-                  <p className="text-sm font-mono text-foreground">Standaard</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <Button 
-                  variant="outline"
-                  onClick={() => {
-                    setIsComplete(false)
-                    setSteps(defaultSteps)
-                  }}
-                  className="border-border"
-                >
-                  <RotateCw className="w-4 h-4 mr-2" />
-                  Opnieuw
-                </Button>
-                <Button 
-                  onClick={() => navigate('/audio')}
-                  className="gradient-primary text-primary-foreground font-semibold"
-                >
-                  Audio Setup Configureren
-                  <ArrowRight className="w-4 h-4 ml-2" />
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            Door op deze knop te klikken gebeurt er ÉÉN echte actie naar de server (<code>/api/apply</code>) die direct je bestanden aanpast.
+            Er wordt niets gesimuleerd: je ziet hieronder exact de stappen en meldingen die OBS-configuratiebestanden daadwerkelijk teruggeven.
+          </p>
+        </div>
       )}
+
+      {/* Echte resultaten van /api/apply */}
+      {configResult && (
+        <div
+          className={`rounded-2xl p-6 border space-y-4 ${
+            configResult.success
+              ? 'border-emerald-500/40 bg-emerald-500/5'
+              : 'border-rose-500/40 bg-rose-500/5'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            {configResult.success ? (
+              <CheckCircle2 className="w-6 h-6 text-emerald-400 flex-shrink-0" />
+            ) : (
+              <XCircle className="w-6 h-6 text-rose-400 flex-shrink-0" />
+            )}
+            <h3 className={`text-base font-bold ${configResult.success ? 'text-emerald-300' : 'text-rose-300'}`}>
+              {configResult.success
+                ? "Configuratie toegepast in profiel '4K Optimizer'!"
+                : 'Configuratie is NIET toegepast (niets weggeschreven in originele profielen).'}
+            </h3>
+          </div>
+
+          {configResult.steps && configResult.steps.length > 0 && (
+            <ul className="space-y-2">
+              {configResult.steps.map((st, idx) => (
+                <li key={`${st.name}-${idx}`} className="flex items-start gap-2 text-xs">
+                  {st.success ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <span className="font-semibold text-foreground">{st.name}:</span>{' '}
+                    <span className="text-muted-foreground">{st.message}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {configResult.errors && configResult.errors.length > 0 && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3.5 space-y-1.5">
+              <p className="text-xs font-semibold text-rose-300">Foutmeldingen van de server:</p>
+              {configResult.errors.map((err, i) => (
+                <p key={i} className="text-xs text-rose-100 leading-relaxed">• {err}</p>
+              ))}
+            </div>
+          )}
+
+          {configResult.warnings && configResult.warnings.length > 0 && (
+            <div className="space-y-1">
+              {configResult.warnings.map((w, i) => (
+                <p key={i} className="text-xs text-amber-200">Opmerking: {w}</p>
+              ))}
+            </div>
+          )}
+
+          {configResult.success && (
+            <div className="rounded-lg bg-background/70 border border-border p-4 text-xs space-y-1.5">
+              <p className="font-semibold text-foreground">Volgende stap in OBS:</p>
+              <p className="text-muted-foreground">1. Start OBS Studio op. Rechtsonder staan Profiel en Scene Collectie al op <span className="text-foreground">4K Optimizer</span>.</p>
+              <p className="text-muted-foreground">2. Maak een opname van 15 seconden om te controleren of beeld, microfoon en geluid kloppen.</p>
+              {configResult.backup_dir && (
+                <p className="text-muted-foreground pt-1 break-all">
+                  Je back-up staat in: <code className="text-foreground">{configResult.backup_dir}</code>
+                </p>
+              )}
+              {configResult.profile_dir && (
+                <p className="text-muted-foreground break-all">Profielmap: <code className="text-foreground">{configResult.profile_dir}</code></p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Terugzetten (rollback) */}
+      <div className="card-glass rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="font-semibold text-base flex items-center gap-2">
+              <RotateCcw className="w-4 h-4 text-primary" /> Back-ups &amp; Terugzetten (Rollback)
+            </h3>
+            <p className="text-xs text-muted-foreground mt-1">
+              Zet je originele profiel en scene-collectie terug zoals OBS ze voor het toepassen had actief, en verwijder de bestanden die door deze tool zijn aangemaakt (volgens het manifest, zonder grote mappen te wissen).
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() => void rollback()}
+            disabled={isRollingBack || isApplying || obsRunning}
+          >
+            {isRollingBack ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RotateCcw className="w-4 h-4 mr-2" />}
+            {obsRunning ? 'Sluit OBS eerst af' : 'Laatste back-up terugzetten'}
+          </Button>
+        </div>
+
+        {backups.length > 0 ? (
+          <div className="space-y-2 text-xs">
+            <p className="text-muted-foreground">Beschikbare back-ups ({backups.length}):</p>
+            {backups.slice(0, 5).map((b) => (
+              <div key={b.id} className="flex items-center justify-between rounded-lg bg-muted/20 border border-border/50 px-3 py-2">
+                <div className="truncate mr-3">
+                  <span className="font-medium text-foreground">{b.created_at?.replace('T', ' ') || b.id}</span>
+                  <span className="text-muted-foreground ml-2">({b.id})</span>
+                </div>
+                <Button size="sm" variant="ghost" className="text-xs h-7" onClick={() => void rollback(b.id)} disabled={isRollingBack || obsRunning}>
+                  Deze herstellen
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">Er zijn momenteel geen back-ups gevonden.</p>
+        )}
+
+        {rollbackResult && (
+          <div
+            className={`rounded-lg p-3.5 text-xs border ${
+              rollbackResult.success ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-rose-500/30 bg-rose-500/10'
+            }`}
+          >
+            <p className="font-semibold mb-1">{rollbackResult.message || (rollbackResult.success ? 'Back-up hersteld' : 'Terugzetten mislukt')}</p>
+            {rollbackResult.errors && rollbackResult.errors.map((err, i) => (
+              <p key={i} className="text-rose-200">• {err}</p>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex justify-between">
+        <Button variant="outline" onClick={() => navigate('/scan')}>
+          <ArrowLeft className="w-4 h-4 mr-2" /> Systeemscan
+        </Button>
+        <Button onClick={() => navigate('/audio')} className="gradient-primary text-primary-foreground font-semibold">
+          Naar Audio Setup <ArrowRight className="w-4 h-4 ml-2" />
+        </Button>
+      </div>
     </div>
-  )
+  );
 }

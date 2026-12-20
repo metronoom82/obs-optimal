@@ -1,245 +1,168 @@
-import { useNavigate } from 'react-router'
-import { 
-  Activity, 
-  Zap, 
-  Settings, 
-  Headphones,
-  ArrowRight,
-  Shield,
-  HardDrive,
-  Gauge
-} from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
+import { useNavigate } from 'react-router';
+import { Activity, Zap, Settings, Headphones, ShieldCheck, ArrowRight } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { useApp } from '@/hooks/useApp';
 
-const features = [
-  {
-    icon: Activity,
-    title: 'Systeemscan',
-    description: 'Detecteer je CPU, GPU, RAM en beschikbare encoders automatisch.',
-    color: 'text-cyan-400',
-    bgColor: 'bg-cyan-500/10',
-    borderColor: 'border-cyan-500/20',
-    path: '/scan'
-  },
-  {
-    icon: Zap,
-    title: 'Optimalisatie',
-    description: 'Bereken de beste encoder, preset en kwaliteitsinstellingen.',
-    color: 'text-amber-400',
-    bgColor: 'bg-amber-500/10',
-    borderColor: 'border-amber-500/20',
-    path: '/optimize'
-  },
-  {
-    icon: Settings,
-    title: 'Configuratie',
-    description: 'Pas OBS-instellingen automatisch toe met backup.',
-    color: 'text-emerald-400',
-    bgColor: 'bg-emerald-500/10',
-    borderColor: 'border-emerald-500/20',
-    path: '/configure'
-  },
-  {
-    icon: Headphones,
-    title: 'Audio Setup',
-    description: 'Configureer meerdere audiosporen voor flexibele opnames.',
-    color: 'text-violet-400',
-    bgColor: 'bg-violet-500/10',
-    borderColor: 'border-violet-500/20',
-    path: '/audio'
-  }
-]
-
-const stats = [
-  { label: 'Hardware-profielen', value: '6', icon: HardDrive },
-  { label: 'Encoder-types', value: '10+', icon: Gauge },
-  { label: 'Audio-sporen', value: '6', icon: Headphones },
-  { label: 'Veiligheidsbackups', value: 'Auto', icon: Shield },
-]
+const profiles = [
+  { name: 'ultra', label: 'Ultra', target: '4K @ 60 FPS', codec: 'HEVC / H.264 hardware', size: 'ca. 16–25 GB/uur', forWhom: 'High-end GPU (bijv. RTX 4080/4090, RX 7900)' },
+  { name: 'high', label: 'High', target: '4K @ 60 FPS', codec: 'H.264 hardware (NVENC/AMF/QSV)', size: 'ca. 20–28 GB/uur', forWhom: 'Krachtige dedicated GPU' },
+  { name: 'medium', label: 'Medium', target: '4K @ 60 FPS', codec: 'H.264 hardware', size: 'ca. 18–26 GB/uur', forWhom: 'Mainstream dedicated GPU (bijv. RTX 3060/4060)' },
+  { name: 'low', label: 'Low', target: '4K @ 30 FPS', codec: 'H.264 hardware', size: 'ca. 8–13 GB/uur', forWhom: 'Lichtere dedicated GPU (bv. RTX 2060/3050)' },
+  { name: 'igpu', label: 'iGPU', target: '1440p @ 30 FPS (4K canvas)', codec: 'Intel QuickSync (H.264 ICQ)', size: 'ca. 10–14 GB/uur', forWhom: 'Geïntegreerde Intel-grafische chip' },
+  { name: 'software', label: 'Software', target: '1080p @ 30 FPS', codec: 'x264 (CRF, CPU)', size: 'ca. 3–6 GB/uur', forWhom: 'Geen geschikte GPU beschikbaar' },
+];
 
 export default function Home() {
-  const navigate = useNavigate()
+  const navigate = useNavigate();
+  const { status, statusOnline, scanResult, configResult } = useApp();
 
   return (
-    <div className="space-y-8 animate-fade-in">
-      {/* Hero sectie */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-card via-card to-background border border-border p-10">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-primary/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2" />
-        <div className="absolute bottom-0 left-0 w-64 h-64 bg-accent/5 rounded-full blur-3xl translate-y-1/2 -translate-x-1/2" />
-        
-        <div className="relative z-10">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="w-2 h-8 gradient-primary rounded-full" />
-            <span className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
-              OBS 4K Optimizer v1.0.0
-            </span>
-          </div>
-          
-          <h1 className="text-4xl font-bold mb-3">
-            <span className="text-gradient">Automatische 4K</span>
-            <br />
-            <span className="text-foreground">Opname Configuratie</span>
-          </h1>
-          
-          <p className="text-muted-foreground max-w-xl text-lg leading-relaxed mb-8">
-            Deze tool scant je hardware, berekent optimale OBS-instellingen voor 
-            stottervrije 4K-opnamen, en configureert meerdere audiosporen 
-            zodat jij je kunt focussen op content maken.
-          </p>
-          
-          <div className="flex items-center gap-4">
-            <Button 
-              size="lg" 
-              onClick={() => navigate('/scan')}
-              className="gradient-primary hover:opacity-90 text-primary-foreground font-semibold px-6"
-            >
-              <Activity className="w-4 h-4 mr-2" />
-              Start Systeemscan
-              <ArrowRight className="w-4 h-4 ml-2" />
-            </Button>
-            <Button 
-              variant="outline" 
-              size="lg"
-              onClick={() => navigate('/audio')}
-              className="border-border hover:bg-secondary"
-            >
-              <Headphones className="w-4 h-4 mr-2" />
-              Audio Setup
-            </Button>
-          </div>
+    <div className="space-y-8">
+      {/* Hero */}
+      <div className="card-glass rounded-2xl p-8 relative overflow-hidden">
+        <div className="absolute -top-24 -right-24 w-64 h-64 rounded-full bg-primary/10 blur-3xl pointer-events-none" />
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-medium mb-4">
+          <ShieldCheck className="w-3.5 h-3.5" />
+          Veilig ontwerp: werkt op een apart profiel, raakt je eigen profiel nooit aan
+        </div>
+        <h1 className="text-3xl md:text-4xl font-bold tracking-tight mb-3">
+          OBS <span className="text-gradient">4K Optimizer</span>
+        </h1>
+        <p className="text-muted-foreground max-w-2xl text-sm md:text-base leading-relaxed">
+          Configureer OBS Studio voor scherpe 4K-opnames met multi-track audio op basis van jouw echte hardware.
+          Deze tool maakt een <strong className="text-foreground">apart profiel &quot;4K Optimizer&quot;</strong> en een{' '}
+          <strong className="text-foreground">kopie van je actieve scene-collectie</strong> met geoptimaliseerde video-encoder,
+          container en audio-sporen. Sluit OBS Studio af voordat je de configuratie toepast.
+        </p>
+        <div className="flex flex-wrap gap-3 mt-6">
+          <Button onClick={() => navigate('/scan')} className="gradient-primary text-primary-foreground font-semibold glow-primary">
+            Start met systeemscan <ArrowRight className="w-4 h-4 ml-2" />
+          </Button>
+          <Button variant="outline" onClick={() => navigate('/audio')}>
+            Audio voorkeuren bekijken
+          </Button>
         </div>
       </div>
 
-      {/* Stats */}
-      <div className="grid grid-cols-4 gap-4">
-        {stats.map((stat) => {
-          const Icon = stat.icon
+      {/* Live statuskaartjes */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="card-glass rounded-xl p-5">
+          <p className="text-xs uppercase tracking-wider text-muted-foreground mb-2">Status OBS Studio</p>
+          {!statusOnline ? (
+            <p className="text-sm text-muted-foreground">Verbinding met server ophalen...</p>
+          ) : status?.obs_running ? (
+            <div>
+              <p className="text-base font-semibold text-amber-400">OBS draait momenteel</p>
+              <p className="text-xs text-muted-foreground mt-1">Sluit OBS volledig af voor Apply of Rollback.</p>
+            </div>
+          ) : (
+            <div>
+              <p className="text-base font-semibold text-emerald-400">OBS is gesloten</p>
+              <p className="text-xs text-muted-foreground mt-1">Klaar om veilig bestanden te schrijven.</p>
+            </div>
+          )}
+        </div>
+        <div className="card-glass rounded-xl p-5">
+          <p className="text-xs uppercase tracking-wider text-muted-foreground mb-2">Systeemscan</p>
+          {scanResult ? (
+            <div>
+              <p className="text-base font-semibold text-foreground">Profiel: {scanResult.profile}</p>
+              <p className="text-xs text-muted-foreground mt-1 truncate">
+                {scanResult.gpus?.[0]?.name ?? 'Geen GPU gedetecteerd'} · {scanResult.ram?.total_gb ?? '?'} GB RAM
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Nog geen scan uitgevoerd in deze sessie.</p>
+          )}
+        </div>
+        <div className="card-glass rounded-xl p-5">
+          <p className="text-xs uppercase tracking-wider text-muted-foreground mb-2">Laatste toepassing</p>
+          {configResult ? (
+            configResult.success ? (
+              <div>
+                <p className="text-base font-semibold text-emerald-400">Toegepast op profiel 4K Optimizer</p>
+                <p className="text-xs text-muted-foreground mt-1">Back-upmap is aangemaakt; je kunt altijd terug.</p>
+              </div>
+            ) : (
+              <div>
+                <p className="text-base font-semibold text-rose-400">Niet toegepast</p>
+                <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{configResult.errors?.[0] ?? 'Zie Configuratie'}</p>
+              </div>
+            )
+          ) : (
+            <p className="text-sm text-muted-foreground">Nog geen configuratie toegepast.</p>
+          )}
+        </div>
+      </div>
+
+      {/* 4 stappen */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          { step: '1', title: 'Systeemscan', desc: 'Detecteert echte CPU, GPU, RAM en OBS-installatie.', icon: Activity, path: '/scan' },
+          { step: '2', title: 'Optimalisatie', desc: 'Berekent passende encoder (NVENC, AMF, QSV of x264) en preset.', icon: Zap, path: '/optimize' },
+          { step: '3', title: 'Configureren', desc: 'Schrijft 4K Optimizer profiel + scene-kopie met back-up.', icon: Settings, path: '/configure' },
+          { step: '4', title: 'Audio Setup', desc: 'Kies microfoon, systeemgeluid en mix-spoor routing.', icon: Headphones, path: '/audio' },
+        ].map((item) => {
+          const Icon = item.icon;
           return (
-            <Card key={stat.label} className="card-glass">
-              <CardContent className="p-5 flex items-center gap-4">
-                <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                  <Icon className="w-5 h-5 text-primary" />
+            <button
+              key={item.step}
+              onClick={() => navigate(item.path)}
+              className="card-glass rounded-xl p-5 text-left hover:border-primary/40 transition-colors group"
+            >
+              <div className="flex items-center justify-between mb-4">
+                <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+                  <Icon className="w-5 h-5" />
                 </div>
-                <div>
-                  <p className="text-2xl font-bold text-foreground">{stat.value}</p>
-                  <p className="text-xs text-muted-foreground">{stat.label}</p>
-                </div>
-              </CardContent>
-            </Card>
-          )
+                <span className="text-xs text-muted-foreground font-mono">Stap {item.step}</span>
+              </div>
+              <h3 className="font-semibold mb-1 group-hover:text-primary transition-colors">{item.title}</h3>
+              <p className="text-xs text-muted-foreground leading-relaxed">{item.desc}</p>
+            </button>
+          );
         })}
       </div>
 
-      {/* Feature cards */}
-      <div>
-        <h2 className="text-lg font-semibold mb-4 text-foreground">Workflow</h2>
-        <div className="grid grid-cols-2 gap-4">
-          {features.map((feature, index) => {
-            const Icon = feature.icon
-            return (
-              <Card 
-                key={feature.title}
-                className={`group cursor-pointer card-glass hover:border-primary/30 transition-all duration-300 animate-slide-in`}
-                style={{ animationDelay: `${index * 100}ms` }}
-                onClick={() => navigate(feature.path)}
-              >
-                <CardContent className="p-6">
-                  <div className="flex items-start justify-between mb-4">
-                    <div className={`w-12 h-12 rounded-xl ${feature.bgColor} ${feature.borderColor} border flex items-center justify-center`}>
-                      <Icon className={`w-6 h-6 ${feature.color}`} />
-                    </div>
-                    <span className="text-xs font-mono text-muted-foreground bg-muted px-2 py-0.5 rounded">
-                      Stap {index + 1}
-                    </span>
-                  </div>
-                  <h3 className="text-lg font-semibold text-foreground mb-2 group-hover:text-primary transition-colors">
-                    {feature.title}
-                  </h3>
-                  <p className="text-sm text-muted-foreground leading-relaxed">
-                    {feature.description}
-                  </p>
-                  <div className="mt-4 flex items-center text-sm text-primary opacity-0 group-hover:opacity-100 transition-opacity">
-                    <span className="font-medium">Open</span>
-                    <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })}
+      {/* Profieloverzicht */}
+      <div className="card-glass rounded-2xl p-6">
+        <h2 className="text-lg font-semibold mb-2">Hardware-profielen die de tool gebruikt</h2>
+        <p className="text-xs text-muted-foreground mb-4">
+          Op basis van je scan wordt automatisch een niveau gekozen (in Optimalisatie handmatig te wijzigen).
+          NVENC AV1 wordt uitsluitend aangeboden als er een RTX 40- of RTX 50-serie GPU is gedetecteerd — niet op RTX 20 of 30.
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs md:text-sm border-collapse">
+            <thead>
+              <tr className="border-b border-border text-muted-foreground">
+                <th className="py-2.5 pr-4 font-medium">Niveau</th>
+                <th className="py-2.5 pr-4 font-medium">Doeluitvoer</th>
+                <th className="py-2.5 pr-4 font-medium">Encoder-type</th>
+                <th className="py-2.5 pr-4 font-medium">Geschatte omvang</th>
+                <th className="py-2.5 font-medium">Geschikt voor</th>
+              </tr>
+            </thead>
+            <tbody>
+              {profiles.map((p) => (
+                <tr key={p.name} className="border-b border-border/40 last:border-b-0">
+                  <td className="py-3 pr-4 font-medium text-primary">{p.label}</td>
+                  <td className="py-3 pr-4 whitespace-nowrap">{p.target}</td>
+                  <td className="py-3 pr-4">{p.codec}</td>
+                  <td className="py-3 pr-4 text-muted-foreground whitespace-nowrap">{p.size}</td>
+                  <td className="py-3 text-muted-foreground">{p.forWhom}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* Hardware-profielen */}
-      <Card className="card-glass">
-        <CardContent className="p-6">
-          <h2 className="text-lg font-semibold mb-4 text-foreground">Ondersteunde Hardware-profielen</h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border">
-                  <th className="text-left py-2 px-3 text-muted-foreground font-medium">Profiel</th>
-                  <th className="text-left py-2 px-3 text-muted-foreground font-medium">GPU</th>
-                  <th className="text-left py-2 px-3 text-muted-foreground font-medium">RAM</th>
-                  <th className="text-left py-2 px-3 text-muted-foreground font-medium">Resolutie</th>
-                  <th className="text-left py-2 px-3 text-muted-foreground font-medium">FPS</th>
-                  <th className="text-left py-2 px-3 text-muted-foreground font-medium">Encoder</th>
-                </tr>
-              </thead>
-              <tbody className="text-foreground">
-                <tr className="border-b border-border/50">
-                  <td className="py-2.5 px-3 font-medium text-cyan-400">Ultra</td>
-                  <td className="py-2.5 px-3">RTX 4080/4090</td>
-                  <td className="py-2.5 px-3">32GB+</td>
-                  <td className="py-2.5 px-3">4K UHD</td>
-                  <td className="py-2.5 px-3">60</td>
-                  <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-cyan-500/10 rounded text-cyan-400 text-xs">NVENC HEVC</span></td>
-                </tr>
-                <tr className="border-b border-border/50">
-                  <td className="py-2.5 px-3 font-medium text-emerald-400">High</td>
-                  <td className="py-2.5 px-3">RTX 3070-4070</td>
-                  <td className="py-2.5 px-3">16GB+</td>
-                  <td className="py-2.5 px-3">4K UHD</td>
-                  <td className="py-2.5 px-3">60</td>
-                  <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-emerald-500/10 rounded text-emerald-400 text-xs">NVENC H.264</span></td>
-                </tr>
-                <tr className="border-b border-border/50">
-                  <td className="py-2.5 px-3 font-medium text-amber-400">Medium</td>
-                  <td className="py-2.5 px-3">RTX 3060, RX 6700+</td>
-                  <td className="py-2.5 px-3">16GB</td>
-                  <td className="py-2.5 px-3">4K UHD</td>
-                  <td className="py-2.5 px-3">60</td>
-                  <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-amber-500/10 rounded text-amber-400 text-xs">NVENC H.264</span></td>
-                </tr>
-                <tr className="border-b border-border/50">
-                  <td className="py-2.5 px-3 font-medium text-orange-400">Low</td>
-                  <td className="py-2.5 px-3">GTX 1660, RTX 3050</td>
-                  <td className="py-2.5 px-3">8GB+</td>
-                  <td className="py-2.5 px-3">4K UHD</td>
-                  <td className="py-2.5 px-3">30</td>
-                  <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-orange-500/10 rounded text-orange-400 text-xs">NVENC H.264</span></td>
-                </tr>
-                <tr className="border-b border-border/50">
-                  <td className="py-2.5 px-3 font-medium text-violet-400">iGPU</td>
-                  <td className="py-2.5 px-3">Intel UHD/Xe, AMD Vega</td>
-                  <td className="py-2.5 px-3">8GB+</td>
-                  <td className="py-2.5 px-3">1440p</td>
-                  <td className="py-2.5 px-3">30</td>
-                  <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-violet-500/10 rounded text-violet-400 text-xs">Quick Sync</span></td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 px-3 font-medium text-rose-400">Software</td>
-                  <td className="py-2.5 px-3">Geen GPU</td>
-                  <td className="py-2.5 px-3">8GB+</td>
-                  <td className="py-2.5 px-3">1080p</td>
-                  <td className="py-2.5 px-3">30</td>
-                  <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-rose-500/10 rounded text-rose-400 text-xs">x264</span></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </CardContent>
-      </Card>
+      {/* Eerlijke notities */}
+      <div className="rounded-xl border border-border/60 bg-muted/20 p-5 text-xs text-muted-foreground space-y-2 leading-relaxed">
+        <p className="font-medium text-foreground text-sm">Hoe dit werkt in OBS (geen mythes):</p>
+        <p>• Video-encoder en kwaliteit worden weggeschreven naar <code className="text-foreground">recordEncoder.json</code> in de map van profiel 4K Optimizer.</p>
+        <p>• Resolutie, FPS, schaalfilter, <code className="text-foreground">RecFormat2</code>, <code className="text-foreground">RecEncoder</code> en <code className="text-foreground">RecTracks</code> staan in <code className="text-foreground">basic.ini</code> (een bestand <code>record.ini</code> bestaat in OBS niet).</p>
+        <p>• Audio-sporen (Mic op spoor 1, systeemgeluid op spoor 2, optioneel beide samen op spoor 3) worden ingesteld via de <code className="text-foreground">mixers</code>-bits van audio-bronnen in de scene-collectiekopie.</p>
+      </div>
     </div>
-  )
+  );
 }

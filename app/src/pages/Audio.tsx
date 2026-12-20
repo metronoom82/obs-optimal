@@ -1,310 +1,295 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router'
-import { 
-  Mic,
-  Volume2,
-  Layers,
-  ArrowRight,
-  CheckCircle2,
-  Info,
-  ExternalLink,
-  Play,
-  Music
-} from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
-import { Switch } from '@/components/ui/switch'
-import { cn } from '@/lib/utils'
-
-interface AudioTrack {
-  id: number
-  name: string
-  description: string
-  icon: typeof Mic
-  color: string
-  bgColor: string
-  sources: string[]
-  active: boolean
-}
-
-const defaultTracks: AudioTrack[] = [
-  {
-    id: 1,
-    name: 'Microfoon',
-    description: 'Alleen je stem/microfoon-audio',
-    icon: Mic,
-    color: 'text-cyan-400',
-    bgColor: 'bg-cyan-500/10',
-    sources: ['Microfoon'],
-    active: true,
-  },
-  {
-    id: 2,
-    name: 'Systeemgeluid',
-    description: 'Alleen desktop/game-audio',
-    icon: Volume2,
-    color: 'text-amber-400',
-    bgColor: 'bg-amber-500/10',
-    sources: ['Desktop Audio'],
-    active: true,
-  },
-  {
-    id: 3,
-    name: 'Mix',
-    description: 'Combinatie van alle bronnen',
-    icon: Layers,
-    color: 'text-emerald-400',
-    bgColor: 'bg-emerald-500/10',
-    sources: ['Microfoon', 'Desktop Audio'],
-    active: true,
-  },
-]
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { Headphones, Mic, Volume2, Disc3, Save, CheckCircle2, AlertTriangle, ArrowLeft, Home, PlayCircle } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import { useApp } from '@/hooks/useApp';
+import { buildAudioSection } from '@/lib/audioHelpers';
+import type { AudioPreferences, AudioSaveResponse } from '@/types';
 
 export default function Audio() {
-  const navigate = useNavigate()
-  const [tracks, setTracks] = useState<AudioTrack[]>(defaultTracks)
-  const [showGuide, setShowGuide] = useState(true)
+  const navigate = useNavigate();
+  const { audioPrefs, setAudioPrefs, settings, setSettings } = useApp();
 
-  const toggleTrack = (id: number) => {
-    setTracks(prev => prev.map(t => 
-      t.id === id ? { ...t, active: !t.active } : t
-    ))
-  }
+  const [includeMix, setIncludeMix] = useState<boolean>(() => audioPrefs?.include_mix ?? settings?.audio.include_mix ?? true);
+  const [trackNames, setTrackNames] = useState<string[]>(() =>
+    audioPrefs?.track_names?.length === 3
+      ? [...audioPrefs.track_names]
+      : [...(settings?.audio.track_names?.slice(0, 3) || ['Microfoon', 'Systeemgeluid', 'Mix'])],
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [savedOk, setSavedOk] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const activeTracks = tracks.filter(t => t.active)
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const resp = await fetch('/api/audio', {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`Server gaf HTTP ${resp.status}`);
+        const data = (await resp.json()) as AudioPreferences;
+        if (Array.isArray(data.track_names) && data.track_names.length === 3) {
+          setTrackNames(data.track_names.map((n) => String(n)));
+        }
+        if (typeof data.include_mix === 'boolean') {
+          setIncludeMix(data.include_mix);
+        }
+        setAudioPrefs({ include_mix: Boolean(data.include_mix), track_names: data.track_names });
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(`Kon opgeslagen audio-voorkeuren niet ophalen via /api/audio: ${msg}`);
+      } finally {
+        if (!controller.signal.aborted) setIsLoading(false);
+      }
+    };
+    const t = window.setTimeout(() => {
+      void load();
+    }, 0);
+    return () => {
+      window.clearTimeout(t);
+      controller.abort();
+    };
+  }, [setAudioPrefs]);
+
+  const save = async () => {
+    setError(null);
+    setSavedOk(false);
+
+    const cleaned = [0, 1, 2].map((i) => (trackNames[i] || '').trim());
+    if (cleaned.some((n) => n.length === 0)) {
+      setError('Vul voor alle drie de sporen een naam in (bijv. Microfoon, Systeemgeluid en Mix).');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const resp = await fetch('/api/audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ include_mix: includeMix, track_names: cleaned }),
+      });
+      const data = (await resp.json()) as Partial<AudioSaveResponse> & { detail?: string };
+      if (!resp.ok || !data.success) {
+        throw new Error(data.detail || `Opslaan geweigerd door server (HTTP ${resp.status}).`);
+      }
+      const nextPrefs = {
+        include_mix: Boolean(data.include_mix),
+        track_names: data.track_names ? [...data.track_names] : cleaned,
+      };
+      setTrackNames(nextPrefs.track_names);
+      setIncludeMix(nextPrefs.include_mix);
+      setAudioPrefs(nextPrefs);
+
+      // Werk ook bestaande berekende settings in de sessie bij zodat Apply direct klopt.
+      if (settings) {
+        setSettings({
+          ...settings,
+          audio: buildAudioSection(nextPrefs.include_mix, nextPrefs.track_names, settings.audio),
+        });
+      }
+
+      setSavedOk(true);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(`Kon audio-voorkeuren niet opslaan: ${msg}`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const updateName = (idx: number, value: string) => {
+    const next = [...trackNames];
+    while (next.length < 3) next.push(['Microfoon', 'Systeemgeluid', 'Mix'][next.length]);
+    next[idx] = value;
+    setTrackNames(next);
+    setSavedOk(false);
+  };
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-foreground">Audio Setup</h1>
-        <p className="text-muted-foreground mt-1">
-          Configureer meerdere audiosporen voor flexibele post-productie
-        </p>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2.5">
+            <Headphones className="w-7 h-7 text-primary" /> Audio Setup
+          </h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Kies welke audio-sporen OBS opneemt. Je keuze wordt echt opgeslagen (<code className="text-foreground">/api/audio</code>) en toegepast bij het configureren.
+          </p>
+        </div>
+        <Button variant="outline" onClick={() => navigate('/configure')}>
+          Naar Configuratie
+        </Button>
       </div>
 
-      {/* Intro */}
-      <Card className="card-glass border-violet-500/20">
-        <CardContent className="p-5">
-          <div className="flex items-start gap-3">
-            <Info className="w-5 h-5 text-violet-400 flex-shrink-0 mt-0.5" />
+      {error && (
+        <div className="rounded-xl border border-destructive/50 bg-destructive/10 p-4 flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
+          <p className="text-xs text-foreground leading-relaxed">{error}</p>
+        </div>
+      )}
+
+      {savedOk && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 flex items-start gap-3">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0 mt-0.5" />
+          <div className="text-xs space-y-1">
+            <p className="font-semibold text-emerald-200 text-sm">Audio-voorkeuren opgeslagen!</p>
+            <p className="text-emerald-100/90 leading-relaxed">
+              Deze keuze staat bewaard in je OBS4KOptimizer-voorkeuren en wordt meegenomen zodra je op het tabblad
+              <strong className="text-white"> Configuratie</strong> klikt op <strong className="text-white">Back-up maken &amp; Configuratie toepassen</strong>.
+              (Let op: dit gebeurt alleen in het profiel <strong className="text-white">4K Optimizer</strong> en de kopie-scene-collectie.)
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+        {/* Linkerkaart: keuzes */}
+        <div className="lg:col-span-3 card-glass rounded-2xl p-6 space-y-6">
+          <div>
+            <h3 className="text-base font-semibold">Spoorinstelling voor opnemen</h3>
+            <p className="text-xs text-muted-foreground mt-1">
+              OBS zet het geluid van bronnen naar sporen via een bitmask (track 1 = 1, track 2 = 2, track 3 = 4). Welke sporen in de videofile terechtkomen regelt <code className="text-foreground">RecTracks</code> in <code className="text-foreground">basic.ini</code>.
+            </p>
+          </div>
+
+          {isLoading && <p className="text-xs text-muted-foreground">Opgeslagen voorkeuren laden...</p>}
+
+          <div className="rounded-xl border border-border/70 bg-muted/20 p-4 flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <p className="font-semibold text-sm flex items-center gap-2">
+                <Disc3 className="w-4 h-4 text-primary" /> Mix-spoor mee-opnemen (Spoor 3)
+              </p>
+              <p className="text-xs text-muted-foreground leading-relaxed max-w-md">
+                <strong className="text-foreground">Aan:</strong> er worden 3 sporen opgenomen — microfoon apart op spoor 1, systeemgeluid apart op spoor 2 en een mix van beide samen op spoor 3.<br />
+                <strong className="text-foreground">Uit:</strong> er worden 2 sporen opgenomen (alleen microfoon op spoor 1 en systeemgeluid op spoor 2).
+              </p>
+            </div>
+            <Switch
+              checked={includeMix}
+              onCheckedChange={(val) => {
+                setIncludeMix(val);
+                setSavedOk(false);
+              }}
+              aria-label="Mix-spoor mee-opnemen"
+            />
+          </div>
+
+          <div className="space-y-4">
             <div>
-              <h3 className="text-sm font-semibold text-foreground mb-1">Waarom meerdere audiosporen?</h3>
-              <p className="text-sm text-muted-foreground">
-                Met aparte audiosporen kun je achteraf in je video-editor kiezen of je 
-                wel of niet te horen bent. Handig als je onverwacht iets zegt dat je 
-                niet in de video wilt, of als je alleen de game-audio wilt gebruiken.
+              <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5 mb-1.5">
+                <Mic className="w-3.5 h-3.5 text-primary" /> Spoor 1 — Microfoon label (Track1Name)
+              </label>
+              <Input
+                value={trackNames[0] ?? ''}
+                onChange={(e) => updateName(0, e.target.value)}
+                placeholder="Microfoon"
+                maxLength={60}
+              />
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Microfoon-bronnen krijgen mixers = {includeMix ? '5 (bits 1 + 4: spoor 1 én spoor 3)' : '1 (alleen spoor 1)'}.
+              </p>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5 mb-1.5">
+                <Volume2 className="w-3.5 h-3.5 text-primary" /> Spoor 2 — Systeemgeluid label (Track2Name)
+              </label>
+              <Input
+                value={trackNames[1] ?? ''}
+                onChange={(e) => updateName(1, e.target.value)}
+                placeholder="Systeemgeluid"
+                maxLength={60}
+              />
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Bureaubladgeluid-bronnen krijgen mixers = {includeMix ? '6 (bits 2 + 4: spoor 2 én spoor 3)' : '2 (alleen spoor 2)'}.
+              </p>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5 mb-1.5">
+                <PlayCircle className="w-3.5 h-3.5 text-primary" /> Spoor 3 — Mix label (Track3Name){!includeMix ? ' (nu niet opgenomen in de video)' : ''}
+              </label>
+              <Input
+                value={trackNames[2] ?? ''}
+                onChange={(e) => updateName(2, e.target.value)}
+                placeholder="Mix"
+                maxLength={60}
+              />
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Opgenomen tracks bitmask (<code>RecTracks</code>): <strong className="text-foreground">{includeMix ? '7' : '3'}</strong>{' '}
+                ({includeMix ? 'sporen 1, 2 en 3 worden in de MKV/muxer gestopt' : 'alleen sporen 1 en 2 worden in de video gestopt'}).
               </p>
             </div>
           </div>
-        </CardContent>
-      </Card>
 
-      {/* Track-configuratie */}
-      <div>
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold text-foreground">Audiosporen</h2>
-          <Badge className="bg-violet-500/10 text-violet-400 border-violet-500/20">
-            {activeTracks.length} / 6 actief
-          </Badge>
-        </div>
-        
-        <div className="space-y-3">
-          {tracks.map((track) => {
-            const Icon = track.icon
-            return (
-              <Card 
-                key={track.id}
-                className={cn(
-                  "card-glass transition-all duration-300",
-                  track.active ? "border-violet-500/20" : "opacity-60"
-                )}
-              >
-                <CardContent className="p-5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className={cn(
-                        "w-10 h-10 rounded-xl flex items-center justify-center",
-                        track.bgColor
-                      )}>
-                        <Icon className={cn("w-5 h-5", track.color)} />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-mono text-muted-foreground">T{track.id}</span>
-                          <h3 className="text-base font-semibold text-foreground">{track.name}</h3>
-                        </div>
-                        <p className="text-sm text-muted-foreground">{track.description}</p>
-                        <div className="flex items-center gap-2 mt-1.5">
-                          {track.sources.map(source => (
-                            <Badge 
-                              key={source}
-                              variant="outline" 
-                              className="text-xs bg-muted/30"
-                            >
-                              {source}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <Switch 
-                      checked={track.active}
-                      onCheckedChange={() => toggleTrack(track.id)}
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Editor-compatibiliteit */}
-      <Card className="card-glass">
-        <CardContent className="p-5">
-          <h3 className="text-sm font-semibold text-foreground mb-4">Compatibiliteit</h3>
-          <div className="grid grid-cols-4 gap-3">
-            {[
-              { name: 'VLC', support: 'Volledig' },
-              { name: 'DaVinci Resolve', support: 'Volledig' },
-              { name: 'Premiere Pro', support: 'Volledig' },
-              { name: 'MKVToolNix', support: 'Volledig' },
-            ].map(editor => (
-              <div key={editor.name} className="bg-muted/50 rounded-lg p-3 text-center">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 mx-auto mb-1" />
-                <p className="text-sm font-medium text-foreground">{editor.name}</p>
-                <p className="text-xs text-muted-foreground">{editor.support}</p>
-              </div>
-            ))}
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            <Button onClick={() => void save()} disabled={isSaving || isLoading} className="gradient-primary text-primary-foreground font-semibold">
+              <Save className="w-4 h-4 mr-2" />
+              {isSaving ? 'Opslaan...' : 'Audio voorkeuren opslaan'}
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              Opslaan slaat je keuze direct op in het geheugen van de tool (%LOCALAPPDATA%\OBS4KOptimizer\preferences.json); toepassen op OBS gebeurt in stap Configuratie.
+            </span>
           </div>
-        </CardContent>
-      </Card>
+        </div>
 
-      {/* Handmatige instructies */}
-      <Card className="card-glass">
-        <CardContent className="p-5">
-          <button 
-            onClick={() => setShowGuide(!showGuide)}
-            className="flex items-center gap-2 text-sm font-semibold text-foreground hover:text-primary transition-colors mb-4"
-          >
-            <ExternalLink className="w-4 h-4" />
-            Handmatige configuratie in OBS
-          </button>
-          
-          {showGuide && (
-            <div className="space-y-4 pt-4 border-t border-border/50">
-              <div className="flex items-start gap-3">
-                <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-bold text-primary">1</span>
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  Open <strong className="text-foreground">OBS Studio</strong>
-                </p>
-              </div>
-              
-              <div className="flex items-start gap-3">
-                <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-bold text-primary">2</span>
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  Ga naar <strong className="text-foreground">Bewerken &gt; Geavanceerde audio-eigenschappen</strong>
-                  <br />
-                  <span className="text-xs">(of druk op Ctrl + Shift + A)</span>
-                </p>
-              </div>
-              
-              <div className="flex items-start gap-3">
-                <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-bold text-primary">3</span>
-                </div>
-                <div className="text-sm text-muted-foreground">
-                  <p className="mb-2">Configureer je <strong className="text-foreground">Microfoon-bron</strong>:</p>
-                  <div className="flex items-center gap-2 ml-4">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                    <span>Vink <strong className="text-foreground">Track 1</strong> (Microfoon) AAN</span>
-                  </div>
-                  <div className="flex items-center gap-2 ml-4">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                    <span>Vink <strong className="text-foreground">Track 3</strong> (Mix) AAN</span>
-                  </div>
-                </div>
-              </div>
-              
-              <div className="flex items-start gap-3">
-                <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-xs font-bold text-primary">4</span>
-                </div>
-                <div className="text-sm text-muted-foreground">
-                  <p className="mb-2">Configureer <strong className="text-foreground">Desktop Audio</strong>:</p>
-                  <div className="flex items-center gap-2 ml-4">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                    <span>Vink <strong className="text-foreground">Track 2</strong> (Systeemgeluid) AAN</span>
-                  </div>
-                  <div className="flex items-center gap-2 ml-4">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                    <span>Vink <strong className="text-foreground">Track 3</strong> (Mix) AAN</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 p-3 bg-emerald-500/5 rounded-lg border border-emerald-500/10">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                <p className="text-sm text-foreground">
-                  Resultaat: Spoor 1 = alleen microfoon, Spoor 2 = alleen systeemgeluid, Spoor 3 = mix
-                </p>
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Tips */}
-      <div className="grid grid-cols-2 gap-4">
-        <Card className="card-glass border-amber-500/20">
-          <CardContent className="p-5">
-            <div className="flex items-center gap-3 mb-2">
-              <Music className="w-4 h-4 text-amber-400" />
-              <h4 className="text-sm font-semibold text-foreground">MKV-formaat</h4>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              We gebruiken MKV in plaats van MP4 voor betere ondersteuning van meerdere audiosporen 
-              en grotere bestanden ({'>'}4GB).
+        {/* Rechterkaart: uitleg OBS */}
+        <div className="lg:col-span-2 space-y-5">
+          <div className="card-glass rounded-2xl p-5 space-y-3 text-xs text-muted-foreground leading-relaxed">
+            <h3 className="text-sm font-semibold text-foreground">Hoe zit dit in OBS in elkaar?</h3>
+            <p>
+              OBS kent twee dingen die vaak door elkaar worden gehaald:
             </p>
-          </CardContent>
-        </Card>
-        <Card className="card-glass border-blue-500/20">
-          <CardContent className="p-5">
-            <div className="flex items-center gap-3 mb-2">
-              <Play className="w-4 h-4 text-blue-400" />
-              <h4 className="text-sm font-semibold text-foreground">Afspelen in VLC</h4>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              In VLC: Extra &gt; Audio &gt; Audiospoor om te wisselen tussen sporen.
-              In editors: Importeer het MKV-bestand en kies het gewenste spoor.
+            <ol className="list-decimal pl-4 space-y-1.5">
+              <li>
+                <strong className="text-foreground">Welke sporen de opname bevat</strong> — bepaald door de <code className="text-foreground">RecTracks</code> bitmask
+                in <code className="text-foreground">basic.ini</code> onder <code>[AdvOut]</code>. Deze tool zet dat op{' '}
+                <strong className="text-foreground">{includeMix ? '7 (tracks 1–3)' : '3 (tracks 1–2)'}</strong>.
+              </li>
+              <li>
+                <strong className="text-foreground">Welke bron naar welke track gaat</strong> — bepaald door de <code className="text-foreground">mixers</code> bitmask
+                op elke bron in je scene-collectie (in OBS te zien via <em>Bewerken → Geavanceerde audio-eigenschappen</em>). Deze tool past dat aan
+                in de <strong className="text-foreground">kopie</strong> van je scene-collectie (<code>4K Optimizer.json</code>), nooit in je originele collectie.
+              </li>
+            </ol>
+            <p>
+              Belangrijk: bronnen die niet standaard microfoon of bureaubladgeluid zijn (bijv. een losse browser-bron of een game-capture met eigen audio)
+              laten we ongemoeid, zodat hun eigen mixer-instellingen niet onbedoeld worden overschreven. Zet die zo nodig zelf aan op track 3 in OBS als je ze in de mix wilt horen.
             </p>
-          </CardContent>
-        </Card>
+          </div>
+
+          <div className="card-glass rounded-2xl p-5 space-y-3 text-xs text-muted-foreground leading-relaxed">
+            <h3 className="text-sm font-semibold text-foreground">Waarom .mkv zo handig is met meerdere tracks</h3>
+            <p>
+              • <strong className="text-foreground">MKV ondersteunt meerdere losse audiosporen</strong> (spoor 1 = mic, spoor 2 = geluid, spoor 3 = mix).
+              Wanneer een programma zoals VLC een MKV afspelt, kun je via <em>Audio → Audiotrack</em> schakelen.
+            </p>
+            <p>
+              • <strong className="text-foreground">MKV is robuust bij een crash:</strong> als OBS of je PC onverwacht afsluit tijdens het opnemen is een MKV meestal nog gewoon af te spelen.
+            </p>
+            <p>
+              • <strong className="text-foreground">Voor videobewerking (Premiere Pro, DaVinci Resolve):</strong> niet alle programma&apos;s importeren MKV netjes.
+              Gebruik dan in OBS <em>Bestand → Opnames herverpakken (Remux Recordings)</em> om je MKV zonder kwaliteitsverlies om te zetten naar MP4.
+              (Daarna kun je in je videoprogramma de losse audiotracks selecteren.)
+            </p>
+          </div>
+        </div>
       </div>
 
-      {/* Klaar-knop */}
-      <div className="flex justify-between items-center pt-4">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{activeTracks.length} sporen geconfigureerd</span>
-        </div>
-        <Button 
-          size="lg" 
-          onClick={() => navigate('/')}
-          className="gradient-primary text-primary-foreground font-semibold"
-        >
-          <CheckCircle2 className="w-4 h-4 mr-2" />
-          Afronden
-          <ArrowRight className="w-4 h-4 ml-2" />
+      <div className="flex items-center justify-between pt-2">
+        <Button variant="outline" onClick={() => navigate('/configure')}>
+          <ArrowLeft className="w-4 h-4 mr-2" /> Terug naar Configuratie
+        </Button>
+        <Button variant="ghost" onClick={() => navigate('/')}>
+          <Home className="w-4 h-4 mr-2" /> Naar start
         </Button>
       </div>
     </div>
-  )
+  );
 }
