@@ -1,0 +1,20 @@
+# OBS 4K Optimizer - Afhankelijkheden
+# Installeer met: pip install -r requirements.txt
+
+# Hardware-detectie
+psutil>=5.9.0
+GPUtil>=1.4.0
+wmi>=1.5.0
+pywin32>=304
+
+# OBS WebSocket (optioneel, voor live aansturing)
+obsws-python>=1.5.0
+
+# Building
+pyinstaller>=5.0
+
+# Development
+pytest>=7.0
+pytest-cov>=4.0
+fastapi>=0.100.0
+uvicorn>=0.23.0
