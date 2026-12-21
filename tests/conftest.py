@@ -41,6 +41,8 @@ def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dic
     monkeypatch.delenv("PROGRAMFILES", raising=False)
     monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
     monkeypatch.setattr(scanner, "_DXDIAG_CACHE", None, raising=False)
+    monkeypatch.setattr(scanner, "_CIM_CACHE", None, raising=False)
+    monkeypatch.setattr(scanner, "_CIM_CACHE_TIME", 0.0, raising=False)
 
     init_logger(log_dir=tmp_path / "logs", console_output=False)
     return {"appdata": appdata, "localappdata": localappdata, "tmp": tmp_path}

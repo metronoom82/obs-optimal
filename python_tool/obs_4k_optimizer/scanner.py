@@ -13,9 +13,11 @@ Belangrijke ontwerpprincipes:
   OBS-profielen (`basic.ini` RecEncoder) zijn ingesteld, plus `x264` als CPU-fallback.
 """
 
+import json
 import os
 import platform
 import re
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -42,6 +44,10 @@ logger = get_logger()
 _IS_WINDOWS = (os.name == "nt")
 _DXDIAG_CACHE: Optional[List[Dict[str, Any]]] = None
 _DXDIAG_LOCK = __import__("threading").Lock()
+_CIM_CACHE: Optional[Dict[str, Any]] = None
+_CIM_CACHE_TIME: float = 0.0
+_CIM_LOCK = __import__("threading").Lock()
+_CIM_CACHE_TTL = 10.0
 
 
 class _ComContext:
@@ -106,20 +112,13 @@ def get_cpu_info() -> Dict[str, Any]:
             "max_frequency_mhz": round(cpu_freq.max, 0) if cpu_freq else 0,
         }
 
-        if _IS_WINDOWS:
-            try:
-                import wmi
-
-                with _ComContext():
-                    c = wmi.WMI()
-                    for processor in c.Win32_Processor():
-                        if processor.Name:
-                            info["name"] = processor.Name.strip()
-                        break
-            except ImportError:
-                logger.debug("wmi module niet beschikbaar voor gedetailleerde CPU-info")
-            except Exception as e:
-                logger.debug("WMI CPU-detectie mislukt (winreg-waarde blijft behouden): %s", e)
+        # Op Windows lezen we de exacte processor-naam via winreg (geen COM, geen crash).
+        # Alleen als winreg niets bruikbaars gaf valt de aparte CIM-child-process snapshot terug:
+        name_val = str(info.get("name") or "").strip()
+        if _IS_WINDOWS and (not name_val or name_val == "Onbekend" or "family" in name_val.lower() and "processor" in name_val.lower()):
+            cim_cpu = _get_windows_cim_snapshot().get("cpu")
+            if cim_cpu and isinstance(cim_cpu, str):
+                info["name"] = cim_cpu.strip()
 
         return info
     except Exception as e:
@@ -183,6 +182,86 @@ def _detect_vendor(gpu_name: str) -> str:
     return "UNKNOWN"
 
 
+def _get_windows_cim_snapshot() -> Dict[str, Any]:
+    """
+    Haal CPU/GPU/OS info op via PowerShell `Get-CimInstance` in een APART child-proces.
+
+    Waarom NIET in-process `wmi`/`win32com`?
+    - `wmi` leest eigenschappen lazy via COM-pointers. Als die pointers buiten het CoInitialize-blok
+      (of op een andere FastAPI-thread) worden gelezen geeft Windows een hard FATAL signaal
+      ('access violation' / STATUS_ACCESS_VIOLATION) waar je in Python NIET van kan herstellen!
+    - Een apart PowerShell-proces heeft zijn eigen COM-apartment, kan NOOIT onze webserver of `.exe`
+      mee laten crashen en heeft geen thread-conflikten.
+    - Resultaat is een gewone Python dict/string/int lijst (100% JSON-veilig) en kort gecacht (10s)
+      zodat get_cpu_info/get_gpu_info/get_os_info samen max 1 keer PowerShell starten.
+    """
+    global _CIM_CACHE, _CIM_CACHE_TIME
+    if not _IS_WINDOWS:
+        return {"gpus": [], "cpu": "", "os_name": "", "os_version": "", "os_build": ""}
+
+    now = time.monotonic()
+    with _CIM_LOCK:
+        now = time.monotonic()
+        if _CIM_CACHE is not None and (now - _CIM_CACHE_TIME) < _CIM_CACHE_TTL:
+            return _CIM_CACHE
+
+        empty = {"gpus": [], "cpu": "", "os_name": "", "os_version": "", "os_build": ""}
+        snap: Dict[str, Any] = dict(empty)
+        ps_script = (
+            "$ErrorActionPreference = 'Continue'; "
+            "$gpus = @(); "
+            "try { $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | "
+            "ForEach-Object { @{ Name = [string]$_.Name; AdapterRAM = $_.AdapterRAM; DriverVersion = [string]$_.DriverVersion } }) } catch {}; "
+            "$cpu = ''; "
+            "try { $p = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1; "
+            "if ($p) { $cpu = [string]$p.Name } } catch {}; "
+            "$osn = ''; $osv = ''; $osb = ''; "
+            "try { $o = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue | Select-Object -First 1; "
+            "if ($o) { $osn = [string]$o.Caption; $osv = [string]$o.Version; $osb = [string]$o.BuildNumber } } catch {}; "
+            "@{ gpus = @($gpus); cpu = $cpu; os_name = $osn; os_version = $osv; os_build = $osb } | ConvertTo-Json -Compress -Depth 4"
+        )
+        sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+        ps_path = Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        exe_cmd = str(ps_path) if ps_path.is_file() else "powershell"
+        kwargs: Dict[str, Any] = {"timeout": 25}
+        if _IS_WINDOWS:
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        try:
+            res = utils.safe_subprocess_run(
+                [exe_cmd, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                **kwargs,
+            )
+            out_txt = (res.stdout or "") if isinstance(getattr(res, "stdout", ""), str) else ""
+            s_idx = out_txt.find("{")
+            e_idx = out_txt.rfind("}")
+            if s_idx != -1 and e_idx > s_idx:
+                data = json.loads(out_txt[s_idx:e_idx + 1])
+                if isinstance(data, dict):
+                    raw_gpus = data.get("gpus") or []
+                    if isinstance(raw_gpus, dict):
+                        raw_gpus = [raw_gpus]
+                    clean_gpus: List[Dict[str, Any]] = []
+                    for g in raw_gpus:
+                        if isinstance(g, dict):
+                            clean_gpus.append({
+                                "Name": str(g.get("Name") or ""),
+                                "AdapterRAM": g.get("AdapterRAM"),
+                                "DriverVersion": str(g.get("DriverVersion") or ""),
+                            })
+                    snap["gpus"] = clean_gpus
+                    snap["cpu"] = str(data.get("cpu") or "").strip()
+                    snap["os_name"] = str(data.get("os_name") or "").strip()
+                    snap["os_version"] = str(data.get("os_version") or "").strip()
+                    snap["os_build"] = str(data.get("os_build") or "").strip()
+        except Exception as e:
+            logger.debug("PowerShell CIM snapshot mislukt (fallback naar dxdiag waar nodig): %s", e)
+
+        _CIM_CACHE = snap
+        _CIM_CACHE_TIME = time.monotonic()
+        return snap
+
+
 def _get_gpu_from_dxdiag() -> List[Dict[str, Any]]:
     """Haal GPU-informatie uit dxdiag (/t tekst-export). Alleen Windows, max 1x per proces (thread-safe)."""
     global _DXDIAG_CACHE
@@ -202,7 +281,8 @@ def _get_gpu_from_dxdiag() -> List[Dict[str, Any]]:
         try:
             temp_file.unlink(missing_ok=True)
             try:
-                utils.safe_subprocess_run(["dxdiag", "/t", str(temp_file)], timeout=25)
+                dxdiag_kwargs: Dict[str, Any] = {"timeout": 25, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0) if _IS_WINDOWS else 0}
+                utils.safe_subprocess_run(["dxdiag", "/t", str(temp_file)], **dxdiag_kwargs)
             except Exception as sub_err:
                 # timeout of non-zero exit: dxdiag kan het bestand toch al geschreven hebben
                 logger.debug("dxdiag proces gaf fout/timeout, check outputbestand: %s", sub_err)
@@ -295,57 +375,48 @@ def get_gpu_info() -> List[Dict[str, Any]]:
     except Exception as e:
         logger.debug("GPUtil GPU-detectie mislukt: %s", e)
 
-    # 2. WMI (alleen op Windows)
+    # 2. PowerShell CIM in apart proces (alleen op Windows, nul in-process COM-pointers!)
     if _IS_WINDOWS:
-        try:
-            import wmi  # type: ignore
-
-            with _ComContext():
-                c = wmi.WMI()
-                controllers = list(c.Win32_VideoController())
-            for controller in controllers:
-                name = str(controller.Name or "").strip()
-                if not name or "microsoft basic display" in name.lower():
-                    continue
-                vram_mb = 0
-                adapter_ram = getattr(controller, "AdapterRAM", None)
-                if adapter_ram:
-                    # AdapterRAM is een 32-bit signed/unsigned veld dat bij >4GB kan overstromen;
-                    # behoud de waarde zoals gemeld, maar filter er later NIET op om iGPU te wissen.
+        cim_gpus = _get_windows_cim_snapshot().get("gpus") or []
+        for item in cim_gpus:
+            name = str(item.get("Name") or "").strip()
+            if not name or "microsoft basic display" in name.lower():
+                continue
+            vram_mb = 0
+            adapter_ram = item.get("AdapterRAM")
+            try:
+                if adapter_ram is not None and int(adapter_ram) > 0:
                     raw_ram = int(adapter_ram)
-                    if raw_ram > 0 and raw_ram <= 512 * 1024**3:
+                    if 0 < raw_ram <= 512 * (1024 ** 3):
                         vram_mb = raw_ram // (1024 * 1024)
+            except (TypeError, ValueError, OverflowError):
+                vram_mb = 0
 
-                vendor = _detect_vendor(name)
-                # Bestaande GPUtil entry voorzien van model-/driver-aanvulling of samenvoegen
-                matched = False
-                for entry in collected:
-                    if entry["name"].lower() == name.lower() or (
-                        vendor != "UNKNOWN"
-                        and entry["vendor"] == vendor
-                        and _model_token(entry["name"]) == _model_token(name)
-                        and _model_token(name) is not None
-                    ):
-                        if not entry.get("vram_mb") and vram_mb:
-                            entry["vram_mb"] = vram_mb
-                        drv = getattr(controller, "DriverVersion", None)
-                        if drv and entry.get("driver_version") in ("", "Onbekend", None):
-                            entry["driver_version"] = str(drv)
-                        matched = True
-                        break
-                if not matched:
-                    collected.append({
-                        "name": name,
-                        "vendor": vendor,
-                        "vram_mb": vram_mb,
-                        "driver_version": str(getattr(controller, "DriverVersion", None) or "Onbekend"),
-                        "load_percent": 0.0,
-                        "source": "WMI",
-                    })
-        except ImportError:
-            logger.debug("wmi niet geinstalleerd, sla WMI GPU-stap over")
-        except Exception as e:
-            logger.debug("WMI GPU-detectie mislukt: %s", e)
+            vendor = _detect_vendor(name)
+            matched = False
+            for entry in collected:
+                if entry["name"].lower() == name.lower() or (
+                    vendor != "UNKNOWN"
+                    and entry["vendor"] == vendor
+                    and _model_token(entry["name"]) == _model_token(name)
+                    and _model_token(name) is not None
+                ):
+                    if not entry.get("vram_mb") and vram_mb:
+                        entry["vram_mb"] = vram_mb
+                    drv = str(item.get("DriverVersion") or "").strip()
+                    if drv and entry.get("driver_version") in ("", "Onbekend", None):
+                        entry["driver_version"] = drv
+                    matched = True
+                    break
+            if not matched:
+                collected.append({
+                    "name": name,
+                    "vendor": vendor,
+                    "vram_mb": vram_mb,
+                    "driver_version": str(item.get("DriverVersion") or "Onbekend"),
+                    "load_percent": 0.0,
+                    "source": "CIM (PowerShell)",
+                })
 
     # 3. dxdiag alleen als fallback als er nog niets is gevonden (en max 1x gecachet)
     if not collected and _IS_WINDOWS:
@@ -381,17 +452,15 @@ def get_os_info() -> Dict[str, Any]:
     }
     if _IS_WINDOWS:
         try:
-            import wmi
-
-            with _ComContext():
-                systems = wmi.WMI().Win32_OperatingSystem()
-            if systems:
-                os_info = systems[0]
-                info["name"] = os_info.Caption.strip()
-                info["version"] = os_info.Version
-                info["build"] = os_info.BuildNumber
-        except Exception:
-            pass
+            cim = _get_windows_cim_snapshot()
+            if cim.get("os_name"):
+                info["name"] = str(cim["os_name"])
+            if cim.get("os_version"):
+                info["version"] = str(cim["os_version"])
+            if cim.get("os_build"):
+                info["build"] = str(cim["os_build"])
+        except Exception as e:
+            logger.debug("CIM OS-info overgeslagen: %s", e)
     return info
 
 

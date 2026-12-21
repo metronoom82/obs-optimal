@@ -53,6 +53,7 @@ jobs:
       - name: Frontend lint en build (npm ci, lint, build)
         shell: bash
         run: |
+          set +e
           mkdir -p test_output
           cd app
           (npm ci > ../test_output/npm_ci.log 2>&1 && npm run lint > ../test_output/npm_lint.log 2>&1 && npm run build > ../test_output/npm_build.log 2>&1)
@@ -66,6 +67,7 @@ jobs:
       - name: Volledige pytest-suite op Windows (inclusief echte obs64.exe procesdetectietest)
         shell: bash
         run: |
+          set +e
           mkdir -p test_output
           python -m pytest tests --ignore=tests/test_stress_1000.py -v --junitxml=test_output/pytest_unit.xml > test_output/pytest_unit.log 2>&1
           echo $? > test_output/rc_pytest_unit.txt
@@ -85,6 +87,7 @@ jobs:
         env:
           STRESS_RESULTS_FILE: ${{ github.workspace }}\test_output\stress_1000_results.json
         run: |
+          set +e
           mkdir -p test_output
           python -m pytest tests/test_stress_1000.py -v --durations=10 --junitxml=test_output/stress_1000.xml > test_output/stress_1000.log 2>&1
           echo $? > test_output/rc_stress_1000.txt
@@ -93,6 +96,7 @@ jobs:
       - name: Bouwen van OBS4KOptimizer.exe via build.bat (PyInstaller op Windows)
         shell: bash
         run: |
+          set +e
           mkdir -p test_output
           cmd //c build.bat > test_output/build_bat.log 2>&1
           echo $? > test_output/rc_build_bat.txt
@@ -116,6 +120,7 @@ jobs:
           OBS4K_EXE: ${{ github.workspace }}\dist\OBS4KOptimizer.exe
           TEST_RESULTS_DIR: ${{ github.workspace }}\test_output
         run: |
+          set +e
           mkdir -p test_output
           python scripts/windows_exe_test.py > test_output/windows_exe_live.log 2>&1
           echo $? > test_output/rc_windows_exe_live.txt

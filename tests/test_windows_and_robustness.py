@@ -600,3 +600,54 @@ def test_frontend_dist_tracked_assets_exist_and_match_index():
     index = (dist / "index.html").read_text(encoding="utf-8")
     assert '<div id="root">' in index or 'id="root"' in index
     assert "/assets/index-" in index and "src=\"/assets/" in index, f"Verkeerde asset paden (moet /assets/... zijn): {index}"
+
+
+def test_windows_cim_snapshot_parsing_filters_bad_vram_and_avoids_wmi_in_process(monkeypatch: pytest.MonkeyPatch):
+    """Test de CIM-JSON parsing zonder echt PowerShell/WMI COM in-proces aan te roepen."""
+    from types import SimpleNamespace
+    import obs_4k_optimizer.scanner as scanner_mod
+
+    fake_ps_stdout = json.dumps({
+        "gpus": [
+            {"Name": "NVIDIA GeForce RTX 4090", "AdapterRAM": 4294967295, "DriverVersion": "32.0.15.5653"},
+            {"Name": "Microsoft Basic Display Adapter", "AdapterRAM": 0, "DriverVersion": "1.0"},
+        ],
+        "cpu": "Intel(R) Core(TM) i9-14900K",
+        "os_name": "Microsoft Windows 11 Pro",
+        "os_version": "10.0.22631",
+        "os_build": "22631",
+    })
+
+    def fake_run(cmd, **kw):
+        # Nooit wmi in-process: dit moet een externe powershell aanroep zijn
+        assert "powershell" in str(cmd[0]).lower()
+        assert "Get-CimInstance" in cmd[-1]
+        return SimpleNamespace(returncode=0, stdout=fake_ps_stdout, stderr="")
+
+    monkeypatch.setattr(scanner_mod, "_IS_WINDOWS", True)
+    monkeypatch.setattr(scanner_mod, "_CIM_CACHE", None)
+    monkeypatch.setattr(scanner_mod, "_CIM_CACHE_TIME", 0.0)
+    monkeypatch.setattr(scanner_mod, "_DXDIAG_CACHE", None)
+    monkeypatch.setattr(utils, "safe_subprocess_run", fake_run)
+
+    # Import-fout voor wmi simuleren (zodat bewijs 100% is dat wmi niet meer ge-importeerd wordt):
+    orig_import = __import__
+    def strict_import(name, *args, **kwargs):
+        if name == "wmi":
+            raise AssertionError("in-process wmi module mag NIET meer worden geimporteerd (access violation risico)!")
+        return orig_import(name, *args, **kwargs)
+    monkeypatch.setattr("builtins.__import__", strict_import)
+
+    gpus = scanner_mod.get_gpu_info()
+    assert len(gpus) == 1
+    assert gpus[0]["name"] == "NVIDIA GeForce RTX 4090"
+    assert gpus[0]["vendor"] == "NVIDIA"
+    # AdapterRAM 4294967295 (32-bit signed wraparound) mag geen 4 miljard MB worden:
+    assert gpus[0]["vram_mb"] <= 512 * 1024
+    assert gpus[0]["driver_version"] == "32.0.15.5653"
+
+    osinfo = scanner_mod.get_os_info()
+    assert osinfo["name"] == "Microsoft Windows 11 Pro"
+    assert osinfo["build"] == "22631"
+    monkeypatch.setattr(scanner_mod, "_CIM_CACHE", None)
+    monkeypatch.setattr(scanner_mod, "_CIM_CACHE_TIME", 0.0)
