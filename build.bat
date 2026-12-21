@@ -56,7 +56,7 @@ if errorlevel 1 goto :pyinstaller_failed
 echo [4/4] Verificatie van het gegenereerde .exe-bestand...
 if not exist "%ROOT%dist\OBS4KOptimizer.exe" goto :exe_missing
 
-"%PY%" -c "from pathlib import Path; p = Path(r'dist/OBS4KOptimizer.exe'); b = p.read_bytes()[:2]; assert b == b'MZ', 'Geen Windows PE bestand: %r' % (b,); print('PE header OK (MZ), grootte:', p.stat().st_size, 'bytes')"
+"%PY%" -c "from pathlib import Path; p = Path('dist/OBS4KOptimizer.exe'); b = p.read_bytes()[:2]; assert b == b'MZ'; print('PE header OK (MZ), bytes:', p.stat().st_size)"
 if errorlevel 1 goto :not_pe
 
 copy /y "%ROOT%README.md" "%ROOT%dist\README.md" >nul 2>&1

@@ -131,18 +131,76 @@ def safe_clean_dir(folder: Path) -> None:
 
 
 def close_own_process(proc: subprocess.Popen, label: str = "") -> None:
-    """Sluit UITSLUITEND een proces dat WIJ zelf in OWN_PROCS hebben gestart (nooit OBS!)."""
+    """
+    Sluit UITSLUITEND het proces dat WIJ zelf in OWN_PROCS hebben gestart (en diens directe
+    child-proces, omdat PyInstaller --onefile een bootloader + een apart Python-kindproces start).
+    Raakt NOOIT OBS Studio: we filteren expliciet op onze eigen procesnaam en OWN_PROCS PIDs.
+    """
     try:
-        if proc.poll() is None:
-            proc.terminate()
+        own_pids = {p.pid for p in OWN_PROCS}
+        if proc.pid not in own_pids:
+            return
+        targets: List[Any] = []
+        try:
+            import psutil
             try:
-                proc.wait(timeout=25)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                root_p = psutil.Process(proc.pid)
+                # Kinderen eerst (dat is het kindproces dat de webserver poort vasthoudt!)
+                for child in root_p.children(recursive=True):
+                    try:
+                        nm = child.name().lower()
+                        if nm.startswith("obs4koptimizer") or child.pid in own_pids:
+                            targets.append(child)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        for t in list(targets):
+            try:
+                if t.is_running():
+                    t.terminate()
+            except Exception:
+                pass
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+        except Exception:
+            pass
+
+        # Wacht tot iedereen gestopt is, daarna pas evt. harde stop op ALLEEN deze eigen PIDs:
+        import psutil
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            alive = []
+            for t in targets:
                 try:
-                    proc.wait(timeout=15)
+                    if t.is_running() and t.status() != psutil.STATUS_ZOMBIE:
+                        alive.append(t)
                 except Exception:
                     pass
+            proc_alive = proc.poll() is None
+            if not alive and not proc_alive:
+                break
+            time.sleep(0.3)
+
+        for t in targets:
+            try:
+                if t.is_running():
+                    t.kill()
+            except Exception:
+                pass
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=15)
+        except Exception:
+            pass
     except Exception as e:
         log(f"Let op bij sluiten van eigen testproces {label or proc.pid}: {e}")
 
@@ -513,7 +571,7 @@ def main() -> int:
         record("Dubbelklik API 404", "Onbekend /api/... pad geeft 404 JSON (niet index.html!)", ok404, f"HTTP {code404}, ctype={ctype404}")
 
         close_own_process(dc_proc, "dubbelklik server op 8090")
-        record("Dubbelklik opruimen", "Poort 8090 komt weer vrij na sluiten van ons eigen testproces", wait_port_free(8090, timeout=30), "")
+        record("Dubbelklik opruimen", "Poort 8090 komt weer vrij na sluiten van ons eigen testproces", wait_port_free(8090, timeout=45), "")
 
         # =====================================================================
         # 4. Hoofdserver starten op vrije poort (vanuit standalone map) + hergebruik/poortconflict
