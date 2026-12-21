@@ -1,5 +1,5 @@
-"""
-FastAPI webserver voor het OBS 4K Optimizer dashboard.
+r"""
+astAPI webserver voor het OBS 4K Optimizer dashboard.
 
 Serveert op 127.0.0.1:8090 (configeerbaar via `main --serve --port ...` of `python -m obs_4k_optimizer.api_server`):
 - /api/status, /api/scan, /api/optimize, /api/apply, /api/backups, /api/reset, /api/audio
@@ -185,7 +185,7 @@ def api_backups() -> List[Dict[str, Any]]:
 
 @app.post("/api/reset")
 def api_reset(payload: Optional[Dict[str, Any]] = Body(default=None)) -> JSONResponse:
-    """Zet de laatste (of opgegeven) back-up terug. Geeft altijd HTTP 200 met resultaat."""
+    """Zet de originele staat terug (baseline), of de opgegeven back-up als backup_id/id is gegeven. HTTP 200."""
     body = payload or {}
     backup_id = body.get("backup_id") or body.get("id") or None
     try:

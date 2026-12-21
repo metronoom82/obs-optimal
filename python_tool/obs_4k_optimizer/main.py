@@ -14,7 +14,9 @@ Deze tool sluit OBS NOOIT zelf af en herstart OBS NOOIT.
 import argparse
 import json
 import logging
+import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -184,11 +186,9 @@ def step_rollback(backup_id: Optional[str] = None) -> bool:
     print()
 
     if backup_id is None:
-        chosen_id = backups[0]["id"]
+        res = config_writer.rollback_last_backup()
     else:
-        chosen_id = backup_id
-
-    res = config_writer.rollback_last_backup(backup_id=chosen_id)
+        res = config_writer.rollback_last_backup(backup_id=backup_id)
     if res.get("success"):
         print_success(res.get("message", "Back-up hersteld."))
         print_info("OBS is niet aangepast aan andere bestanden dan het 4K Optimizer profiel en de configuratie-selectie.")
@@ -342,13 +342,146 @@ def parse_arguments(argv: Optional[list] = None) -> argparse.Namespace:
     parser.add_argument("--serve", action="store_true", help="Start het webdashboard / REST API server")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Bind adres voor --serve (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8090, help="Poort voor --serve (default: 8090)")
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Open de browser niet automatisch bij --serve (ook via omgevingsvariabele OBS4K_NO_BROWSER=1)",
+    )
     parser.add_argument("--verbose", "-V", action="store_true", help="Uitgebreide debug-logging")
     parser.add_argument("--log-dir", type=Path, default=None, help="Map waar logbestanden worden weggeschreven")
     return parser.parse_args(argv)
 
 
+def _probe_local_status(port: int, timeout: float = 1.5) -> Optional[Dict[str, Any]]:
+    """
+    Vraag http://127.0.0.1:<port>/api/status op via stdlib urllib.
+    - Geeft het JSON-dict terug als een HTTP-server antwoordde (ook als het een ander programma is).
+    - Geeft None als er niets luistert of de verbinding niet tot stand komt.
+    """
+    import urllib.error
+    import urllib.request
+
+    url = f"http://127.0.0.1:{port}/api/status"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        return {"_http_error": int(e.code)}
+    except Exception:
+        return None
+
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {"_non_json": True}
+    except ValueError:
+        return {"_non_json": True}
+
+
+def _is_tcp_port_busy(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def run_web_server(args: argparse.Namespace) -> int:
+    """Start het webdashboard met nette meldingen bij poortbezetting en optionele auto-browser."""
+    import webbrowser
+
+    if args.port < 1 or args.port > 65535:
+        print_error(f"Ongeldige poortnummer: {args.port}. Kies een poort tussen 1 en 65535.")
+        return 2
+
+    env_no_browser = os.environ.get("OBS4K_NO_BROWSER", "").strip().lower() in ("1", "true", "yes")
+    no_browser = bool(getattr(args, "no_browser", False)) or env_no_browser
+    open_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    url = f"http://{open_host}:{args.port}"
+
+    # Controleer of poort al in gebruik is door een lokale server.
+    if args.host in ("127.0.0.1", "localhost", "0.0.0.0", "::"):
+        existing = _probe_local_status(args.port, timeout=1.5)
+        if isinstance(existing, dict) and existing.get("name") == APP_NAME:
+            print_info(f"Het dashboard van {APP_NAME} draait al op {url}. Browser wordt geopend indien gewenst.")
+            if not no_browser:
+                try:
+                    webbrowser.open(url)
+                except Exception:
+                    pass
+            return 0
+        if existing is not None or _is_tcp_port_busy(args.port):
+            print_error(
+                f"Poort {args.port} wordt al gebruikt door een ander programma. "
+                f"Sluit dat programma eerst of geef een andere poort mee (bijv. --port 8091)."
+            )
+            return 3
+
+    import uvicorn
+    from .api_server import app
+
+    print_welcome()
+    print_info(f"Webdashboard starten op {url}")
+    print_info(f"Open de browser op: {url}")
+    print_info("Laat dit venster open zolang je het dashboard gebruikt. Stoppen kan met Ctrl+C of dit venster sluiten.")
+    print_info("Deze tool sluit OBS Studio nooit zelf af en herstart OBS nooit.")
+
+    def _open_browser_once_ready() -> None:
+        import time
+
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            st = _probe_local_status(args.port, timeout=0.8)
+            if isinstance(st, dict) and st.get("name") == APP_NAME:
+                try:
+                    webbrowser.open(url)
+                except Exception as e:
+                    log.debug("Automatisch openen van browser mislukt: %s", e)
+                return
+            time.sleep(0.4)
+
+    if not no_browser:
+        t = threading.Thread(target=_open_browser_once_ready, name="open-dashboard-browser", daemon=True)
+        t.start()
+
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info", use_colors=False)
+        return 0
+    except SystemExit as se:
+        code = int(se.code) if isinstance(se.code, int) else 1
+        if code != 0:
+            print_error(
+                f"De webserver kon niet starten op poort {args.port} (exitcode {code}). "
+                "Controleer of die poort niet al door een ander programma bezet is."
+            )
+            return code or 1
+        return 0
+    except OSError as e:
+        print_error(
+            f"De webserver kon niet binden aan {args.host}:{args.port} ({e}). "
+            "Mogelijk is poort 8090 bezet; probeer --port 8091."
+        )
+        return 3
+
+
+def _ensure_safe_stdio() -> None:
+    """Voorkom UnicodeEncodeError op Windows consoles/pipes (CP850/CP1252) bij tekens zoals → of emoji."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is None or not hasattr(stream, "reconfigure"):
+                continue
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            else:
+                stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv: Optional[list] = None) -> int:
     """Hoofd-entrypoint (wordt aangeroepen door `__main__.py`, `python -m ...` en `build.bat`)."""
+    _ensure_safe_stdio()
     args = parse_arguments(argv)
 
     init_logger(
@@ -361,14 +494,7 @@ def main(argv: Optional[list] = None) -> int:
 
     try:
         if args.serve:
-            import uvicorn
-            from .api_server import app
-
-            print_welcome()
-            print_info(f"Webdashboard starten op http://{args.host}:{args.port}")
-            print_info(f"Open in je browser: http://{args.host}:{args.port}")
-            uvicorn.run(app, host=args.host, port=args.port, log_level="info")
-            return 0
+            return run_web_server(args)
 
         if args.audio_guide:
             print_welcome()

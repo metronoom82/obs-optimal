@@ -40,7 +40,14 @@ class OptimizerLogger:
         self._logger = logging.getLogger(APP_NAME)
         self._logger.setLevel(log_level)
         self._logger.propagate = False
-        self._logger.handlers = []
+        # Oude handlers expliciet sluiten (anders houdt RotatingFileHandler een open bestandshandle vast,
+        # wat op Windows PermissionError geeft bij het opruimen van logmappen!).
+        for handler in list(self._logger.handlers):
+            try:
+                self._logger.removeHandler(handler)
+                handler.close()
+            except Exception:
+                pass
 
         formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 

@@ -1,0 +1,124 @@
+name: Build & Test Windows .exe (1000x)
+
+on:
+  push:
+    branches:
+      - arena/6358a189-obs-optimal
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-exe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-test-windows-exe:
+    name: Windows x64 .exe bouwen en 1000x testen
+    runs-on: windows-latest
+    timeout-minutes: 180
+
+    env:
+      CI: "1"
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Code uitchecken (alleen branch arena/6358a189-obs-optimal)
+        uses: actions/checkout@v4
+        with:
+          ref: arena/6358a189-obs-optimal
+
+      - name: Python 3.12 installeren
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Node.js 20 installeren
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Python dependencies, PyInstaller en Playwright installeren
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r requirements-dev.txt playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Frontend lint en build (npm ci, lint, build)
+        working-directory: app
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Volledige pytest-suite op Windows (inclusief echte obs64.exe procesdetectietest)
+        shell: pwsh
+        run: |
+          python -m pytest tests --ignore=tests/test_stress_1000.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 1000x stress-tests op Windows (7.000 hoofditeraties, incl. 1000 apply/rollback cycli)
+        shell: pwsh
+        env:
+          STRESS_RESULTS_FILE: ${{ github.workspace }}\test_output\stress_1000_results.json
+        run: |
+          New-Item -ItemType Directory -Force -Path "test_output" | Out-Null
+          python -m pytest tests/test_stress_1000.py -v --durations=10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bouwen van OBS4KOptimizer.exe via build.bat (PyInstaller op Windows)
+        shell: pwsh
+        run: |
+          cmd /c build.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Echte OBS4KOptimizer.exe op Windows massaal testen (CLI, dubbelklik 8090, 1000x API/apply/reset, obs64.exe blokkade, Playwright)
+        shell: pwsh
+        timeout-minutes: 90
+        env:
+          OBS4K_EXE: ${{ github.workspace }}\dist\OBS4KOptimizer.exe
+          TEST_RESULTS_DIR: ${{ github.workspace }}\test_output
+        run: |
+          python scripts/windows_exe_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload .exe build als GitHub Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS4KOptimizer-exe
+          path: dist/OBS4KOptimizer.exe
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload testlogs, JSON-resultaten en screenshots als GitHub Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS4KOptimizer-testresultaten
+          path: test_output/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: GitHub Release aanmaken met de geteste Windows .exe (alleen als alle tests groen zijn!)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "obs4k-win-r${{ github.run_number }}-a${{ github.run_attempt }}"
+          $title = "OBS 4K Optimizer Windows .exe (1000x getest) - run ${{ github.run_number }}"
+          $notes = "Automatisch gebouwd op GitHub Actions ``windows-latest`` voor branch ``arena/6358a189-obs-optimal`` (commit ${{ github.sha }}).`n`nDownload ``OBS4KOptimizer.exe`` en dubbelklik erop: het Nederlandse dashboard opent op http://127.0.0.1:8090.`n`nBekijk ook ``windows_exe_test_report.txt`` voor de testresultaten op deze build."
+          gh release create $tag "dist/OBS4KOptimizer.exe" "test_output/windows_exe_test_report.txt" "test_output/windows_exe_test_results.json" "test_output/stress_1000_results.json" --target "${{ github.sha }}" --title $title --notes $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

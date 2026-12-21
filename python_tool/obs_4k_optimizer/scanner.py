@@ -41,13 +41,64 @@ logger = get_logger()
 
 _IS_WINDOWS = (os.name == "nt")
 _DXDIAG_CACHE: Optional[List[Dict[str, Any]]] = None
+_DXDIAG_LOCK = __import__("threading").Lock()
+
+
+class _ComContext:
+    """Initializeer COM voor het huidige thread (vereist voor wmi in FastAPI-threadpoolthreads)."""
+
+    def __init__(self) -> None:
+        self._pythoncom = None
+        self._did_init = False
+
+    def __enter__(self):
+        if _IS_WINDOWS:
+            try:
+                import pythoncom
+
+                self._pythoncom = pythoncom
+                pythoncom.CoInitialize()
+                self._did_init = True
+            except Exception as e:
+                logger.debug("CoInitialize niet voltooid (gaat door): %s", e)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._did_init and self._pythoncom is not None:
+            try:
+                self._pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+def _cpu_name_winreg() -> Optional[str]:
+    """Lees ProcessorNameString via winreg (snel, geen COM, werkt ook in frozen exe)."""
+    if not _IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            if isinstance(val, str) and val.strip():
+                return " ".join(val.split())
+    except Exception as e:
+        logger.debug("winreg CPU-naam lezen mislukt: %s", e)
+    return None
 
 
 def get_cpu_info() -> Dict[str, Any]:
     try:
         cpu_freq = psutil.cpu_freq()
+        default_name = (
+            _cpu_name_winreg()
+            or platform.processor()
+            or os.environ.get("PROCESSOR_IDENTIFIER")
+            or platform.machine()
+            or "Onbekend"
+        )
         info: Dict[str, Any] = {
-            "name": platform.processor() or platform.machine() or "Onbekend",
+            "name": default_name,
             "physical_cores": int(psutil.cpu_count(logical=False) or 0),
             "logical_cores": int(psutil.cpu_count(logical=True) or 0),
             "architecture": platform.machine(),
@@ -59,14 +110,16 @@ def get_cpu_info() -> Dict[str, Any]:
             try:
                 import wmi
 
-                c = wmi.WMI()
-                for processor in c.Win32_Processor():
-                    info["name"] = processor.Name.strip()
-                    break
+                with _ComContext():
+                    c = wmi.WMI()
+                    for processor in c.Win32_Processor():
+                        if processor.Name:
+                            info["name"] = processor.Name.strip()
+                        break
             except ImportError:
                 logger.debug("wmi module niet beschikbaar voor gedetailleerde CPU-info")
             except Exception as e:
-                logger.debug("WMI CPU-detectie mislukt: %s", e)
+                logger.debug("WMI CPU-detectie mislukt (winreg-waarde blijft behouden): %s", e)
 
         return info
     except Exception as e:
@@ -131,7 +184,7 @@ def _detect_vendor(gpu_name: str) -> str:
 
 
 def _get_gpu_from_dxdiag() -> List[Dict[str, Any]]:
-    """Haal GPU-informatie uit dxdiag (/t tekst-export). Alleen Windows, max 1x per proces."""
+    """Haal GPU-informatie uit dxdiag (/t tekst-export). Alleen Windows, max 1x per proces (thread-safe)."""
     global _DXDIAG_CACHE
     if _DXDIAG_CACHE is not None:
         return list(_DXDIAG_CACHE)
@@ -139,50 +192,59 @@ def _get_gpu_from_dxdiag() -> List[Dict[str, Any]]:
         _DXDIAG_CACHE = []
         return []
 
-    gpus: List[Dict[str, Any]] = []
-    temp_dir = Path(os.environ.get("TEMP") or tempfile.gettempdir())
-    temp_file = temp_dir / "dxdiag_obs4k_optimizer.txt"
-    try:
-        temp_file.unlink(missing_ok=True)
-        utils.safe_subprocess_run(["dxdiag", "/t", str(temp_file)], timeout=25)
+    with _DXDIAG_LOCK:
+        # Een andere thread kan ons zijn voorgegaan terwijl we op de lock wachtten.
+        if _DXDIAG_CACHE is not None:
+            return list(_DXDIAG_CACHE)
+        gpus: List[Dict[str, Any]] = []
+        temp_dir = Path(tempfile.gettempdir())
+        temp_file = temp_dir / f"dxdiag_obs4k_{os.getpid()}.txt"
+        try:
+            temp_file.unlink(missing_ok=True)
+            try:
+                utils.safe_subprocess_run(["dxdiag", "/t", str(temp_file)], timeout=25)
+            except Exception as sub_err:
+                # timeout of non-zero exit: dxdiag kan het bestand toch al geschreven hebben
+                logger.debug("dxdiag proces gaf fout/timeout, check outputbestand: %s", sub_err)
 
-        deadline = time.monotonic() + 10.0
-        while not temp_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.5)
+            deadline = time.monotonic() + 5.0
+            while not temp_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.25)
 
-        if temp_file.exists():
-            raw = temp_file.read_bytes()
-            if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
-                content = raw.decode("utf-16", errors="ignore")
-            else:
-                content = raw.decode("utf-8", errors="ignore")
+            if temp_file.exists():
+                raw = temp_file.read_bytes()
+                if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+                    content = raw.decode("utf-16", errors="ignore")
+                else:
+                    content = raw.decode("utf-8-sig", errors="ignore")
 
-            # Splits per 'Card name:' blok; neem blok tot volgende 'Card name:'
-            blocks = re.split(r"Card name:\s*", content)[1:]
-            for block in blocks:
-                lines = block.splitlines()
-                name = lines[0].strip() if lines else ""
-                if not name or "microsoft basic display adapter" in name.lower():
-                    continue
-                m = re.search(r"Dedicated Memory:\s*(\d+)\s*MB", block, re.IGNORECASE)
-                vram = int(m.group(1)) if m else 0
-                gpus.append({
-                    "name": name,
-                    "vendor": _detect_vendor(name),
-                    "vram_mb": vram,
-                    "driver_version": "Onbekend",
-                    "load_percent": 0.0,
-                    "source": "dxdiag",
-                })
+                # Splits per 'Card name:' blok
+                blocks = re.split(r"Card name:\s*", content)[1:]
+                for block in blocks:
+                    lines = block.splitlines()
+                    name = lines[0].strip() if lines else ""
+                    if not name or "microsoft basic display adapter" in name.lower():
+                        continue
+                    m = re.search(r"Dedicated Memory:\s*(\d+)\s*MB", block, re.IGNORECASE)
+                    vram = int(m.group(1)) if m else 0
+                    gpus.append({
+                        "name": name,
+                        "vendor": _detect_vendor(name),
+                        "vram_mb": vram,
+                        "driver_version": "Onbekend",
+                        "load_percent": 0.0,
+                        "source": "dxdiag",
+                    })
+        except Exception as e:
+            logger.debug("dxdiag GPU-detectie mislukt (max 1 poging): %s", e)
+        finally:
             try:
                 temp_file.unlink(missing_ok=True)
             except OSError:
                 pass
-    except Exception as e:
-        logger.debug("dxdiag GPU-detectie mislukt (max 1 poging): %s", e)
 
-    _DXDIAG_CACHE = list(gpus)
-    return list(gpus)
+        _DXDIAG_CACHE = list(gpus)
+        return list(gpus)
 
 
 def _is_integrated_gpu(gpu: Dict[str, Any]) -> bool:
@@ -238,8 +300,10 @@ def get_gpu_info() -> List[Dict[str, Any]]:
         try:
             import wmi  # type: ignore
 
-            c = wmi.WMI()
-            for controller in c.Win32_VideoController():
+            with _ComContext():
+                c = wmi.WMI()
+                controllers = list(c.Win32_VideoController())
+            for controller in controllers:
                 name = str(controller.Name or "").strip()
                 if not name or "microsoft basic display" in name.lower():
                     continue
@@ -319,10 +383,13 @@ def get_os_info() -> Dict[str, Any]:
         try:
             import wmi
 
-            os_info = wmi.WMI().Win32_OperatingSystem()[0]
-            info["name"] = os_info.Caption.strip()
-            info["version"] = os_info.Version
-            info["build"] = os_info.BuildNumber
+            with _ComContext():
+                systems = wmi.WMI().Win32_OperatingSystem()
+            if systems:
+                os_info = systems[0]
+                info["name"] = os_info.Caption.strip()
+                info["version"] = os_info.Version
+                info["build"] = os_info.BuildNumber
         except Exception:
             pass
     return info

@@ -14,6 +14,7 @@ Deze module doet NOOIT rmtree op OBS-mappen en beëindigt NOOIT het OBS-proces.
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -284,21 +285,44 @@ class ObsIni:
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Schrijf bestand atomair via een tijdelijk bestand in dezelfde map + os.replace."""
+    """
+    Schrijf bestand atomair via een UNIEK tijdelijk bestand in dezelfde map + os.replace.
+
+    - De tijdelijke naam bevat ook een UUID zodat twee gelijktijdige threads in hetzelfde
+      proces (dezelfde PID) elkaars .tmp-bestand nooit kunnen wegrukken.
+    - Op Windows kan een virusscanner/antivirus of Windows Search een net weggeschreven
+      bestand heel kort vasthouden (WinError 5/32 -> PermissionError). We proberen
+      `os.replace` daarom enkele keren kort opnieuw voordat we falen.
+    """
+    import uuid
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp4kopt")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp4kopt")
     try:
         with open(tmp, "wb") as f:
             f.write(data)
             f.flush()
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
+        last_err: Optional[Exception] = None
+        for attempt in range(8):
             try:
+                os.replace(tmp, path)
+                last_err = None
+                break
+            except OSError as e:
+                last_err = e
+                is_lock_error = isinstance(e, PermissionError) or getattr(e, "winerror", None) in (5, 32, 33)
+                if not is_lock_error or attempt == 7:
+                    raise
+                time.sleep(0.025 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+    finally:
+        try:
+            if tmp.exists():
                 tmp.unlink()
-            except OSError:
-                pass
+        except OSError:
+            pass
 
 
 # =============================================================================
@@ -543,9 +567,53 @@ def format_file_size(size_bytes: float) -> str:
     return f"{size_bytes:.1f} PB"
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_ANSI_SUPPORT_CHECKED = False
+_ANSI_ENABLED = False
+
+
+def _stream_supports_ansi() -> bool:
+    global _ANSI_SUPPORT_CHECKED, _ANSI_ENABLED
+    if _ANSI_SUPPORT_CHECKED:
+        return _ANSI_ENABLED
+    _ANSI_SUPPORT_CHECKED = True
+    try:
+        out = sys.stdout
+        if not (out and hasattr(out, "isatty") and out.isatty()):
+            return False
+        if os.name == "nt":
+            # Probeer Windows Virtual Terminal processing aan te zetten zodat ANSI-kleur werkt.
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            h_out = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            mode = ctypes.c_ulong()
+            if kernel32.GetConsoleMode(h_out, ctypes.byref(mode)):
+                ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+                new_mode = mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                if kernel32.SetConsoleMode(h_out, new_mode):
+                    _ANSI_ENABLED = True
+                    return True
+            # Legacy console zonder VT-modus: liever geen kale escape-codes tonen.
+            return False
+        _ANSI_ENABLED = True
+        return True
+    except Exception:
+        return False
+
+
 def print_colored(text: str, color: str = Colors.INFO, bold: bool = False) -> None:
     prefix = Colors.BOLD if bold else ""
-    print(f"{prefix}{color}{text}{Colors.RESET}")
+    if _stream_supports_ansi():
+        line = f"{prefix}{color}{text}{Colors.RESET}"
+    else:
+        line = str(text)
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        safe = line.encode(enc, errors="replace").decode(enc, errors="replace")
+        print(safe)
 
 
 def print_header(text: str) -> None:

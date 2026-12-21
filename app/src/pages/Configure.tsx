@@ -292,7 +292,7 @@ export default function Configure() {
               <RotateCcw className="w-4 h-4 text-primary" /> Back-ups &amp; Terugzetten (Rollback)
             </h3>
             <p className="text-xs text-muted-foreground mt-1">
-              Zet je originele profiel en scene-collectie terug zoals OBS ze voor het toepassen had actief, en verwijder de bestanden die door deze tool zijn aangemaakt (volgens het manifest, zonder grote mappen te wissen).
+              Zet de eerste back-up terug: je originele profiel, scene-collectie en actieve keuzes precies zoals OBS ze had vóórdat deze tool iets aanmaakte (ook als je meerdere keren hebt toegepast). Alleen bestanden uit het manifest worden hersteld of verwijderd.
             </p>
           </div>
           <Button
@@ -301,7 +301,7 @@ export default function Configure() {
             disabled={isRollingBack || isApplying || obsRunning}
           >
             {isRollingBack ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RotateCcw className="w-4 h-4 mr-2" />}
-            {obsRunning ? 'Sluit OBS eerst af' : 'Laatste back-up terugzetten'}
+            {obsRunning ? 'Sluit OBS eerst af' : 'Terug naar originele staat'}
           </Button>
         </div>
 

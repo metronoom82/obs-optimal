@@ -1,9 +1,10 @@
 # OBS 4K Optimizer - Runtime-afhankelijkheden
 # Installeer met: pip install -r requirements.txt
 
-# Webdashboard + API
+# Webdashboard + API (websockets hoort expliciet bij uvicorn voor robuuste --serve start in oude én nieuwe uvicorn)
 fastapi>=0.100.0
 uvicorn>=0.23.0
+websockets>=12.0
 
 # Systeem-informatie (CPU/RAM en OBS procesdetectie)
 psutil>=5.9.0

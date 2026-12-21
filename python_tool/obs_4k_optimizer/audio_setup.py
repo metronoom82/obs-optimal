@@ -46,7 +46,10 @@ from .logger import get_logger
 from . import utils
 from .utils import ObsIni
 
+import threading
+
 logger = get_logger()
+_PREFS_LOCK = threading.RLock()
 
 # Controleer constante consistentie op importmoment
 assert MIC_GLOBAL_KEYS[0] == "AuxAudioDevice1"
@@ -175,6 +178,11 @@ def save_audio_preferences(prefs: Dict[str, Any]) -> Dict[str, Any]:
     Geeft een dict terug met `include_mix`, `track_names`, `sample_rate`, `num_tracks`,
     `rec_tracks`, `mic_mixers`, `desktop_mixers`, `channels` en `saved: True`.
     """
+    with _PREFS_LOCK:
+        return _save_audio_preferences_locked(prefs)
+
+
+def _save_audio_preferences_locked(prefs: Dict[str, Any]) -> Dict[str, Any]:
     current = load_audio_preferences()
     updates: Dict[str, Any] = {}
     if isinstance(prefs, dict):
@@ -257,7 +265,11 @@ def write_track_keys_into_advout(ini: ObsIni, cfg: Dict[str, Any]) -> None:
         ini.set("AdvOut", f"Track{idx}Bitrate", cfg["track_bitrate_kbps"])
 
 
-def apply_audio_routing_to_scene_data(data: Dict[str, Any], audio_cfg: Dict[str, Any]) -> Dict[str, int]:
+def apply_audio_routing_to_scene_data(
+    data: Dict[str, Any],
+    audio_cfg: Dict[str, Any],
+    single_track: bool = False,
+) -> Dict[str, int]:
     """
     Pas `mixers` aan op een IN-MEMORY kopie van een scene-collectie dictionary.
 
@@ -265,10 +277,16 @@ def apply_audio_routing_to_scene_data(data: Dict[str, Any], audio_cfg: Dict[str,
     - Systeemgeluid (desktop): top-level DesktopAudioDevice1 en 2 en bronnen met id in DESKTOP_SOURCE_IDS.
     - Scene/group containers en andere bronnen (game capture, browser, media, beeld) laten we
       ongemoeid zodat hun originele structuur en trackmixen behouden blijven.
+    - `single_track=True` (bijv. voor FLV dat maar 1 audiospoor kan opnemen): routeer zowel
+      microfoon als systeemgeluid naar mix 1 (spoor 1).
     """
     cfg = build_audio_settings(base=audio_cfg)
-    mic_mixers = cfg["mic_mixers"]
-    desktop_mixers = cfg["desktop_mixers"]
+    if single_track:
+        mic_mixers = 1
+        desktop_mixers = 1
+    else:
+        mic_mixers = cfg["mic_mixers"]
+        desktop_mixers = cfg["desktop_mixers"]
 
     stats = {
         "mic_sources": 0,

@@ -89,7 +89,7 @@ Deze tool schrijft **niet** rechtstreeks over je bestaande profiel of scene-coll
    - Open het bestand in **VLC Media Player**: kijk in het menu *Audio → Audiospoor* of de tracks erin staan. Kopieer je opname tijdelijk naar een map op je SSD als je direct na het opnemen meteen test.
 
 ### Niet tevreden? Alles binnen 30 seconden terugzetten (Rollback)
-- **Via het dashboard:** op het tabblad **Configuratie** bij *Back-ups & Terugzetten* op **Laatste back-up terugzetten** klikken (werkt alleen als OBS gesloten is!).
+- **Via het dashboard:** op het tabblad **Configuratie** bij *Back-ups & Terugzetten* op **Terug naar originele staat** klikken (werkt alleen als OBS gesloten is!). Deze knop zet de allereerste back-up terug: exact de staat van vóórdat deze tool iets aanmaakte, ook als je meerdere keren op rij hebt toegepast. Wil je naar een specifieke tussen-snapshot, klik dan in de lijst bij die back-up op **Deze herstellen**.
 - **Of via de commandline:**
   ```bat
   cd python_tool

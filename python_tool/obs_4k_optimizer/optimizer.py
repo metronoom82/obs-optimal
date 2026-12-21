@@ -482,7 +482,13 @@ def determine_settings(
     if fmt in ("mp4", "mov"):
         warnings.append(
             f"Gekozen container '{fmt.upper()}' kan bij een crash niet-afspeelbaar zijn en ondersteunt "
-            "in FLV-achtige legacy-modi geen losse tracks zoals MKV; MKV is de aanbevolen keuze."
+            "geen losse meerdere sporen zoals MKV (editor-compatibiliteit is anders); MKV is de aanbevolen keuze."
+        )
+    if fmt == "flv":
+        warnings.append(
+            "FLV kan maar 1 audiospoor opnemen (OBS gebruikt dan FLVTrack i.p.v. RecTracks). "
+            "Bij toepassen worden microfoon en systeemgeluid samen op spoor 1 (FLVTrack=1) gemengd. "
+            "Gebruik MKV voor 3 aparte sporen."
         )
 
     # Audio-voorkeuren: standaard uit opgeslagen voorkeuren, overschreven door `user_preferences['audio']`
