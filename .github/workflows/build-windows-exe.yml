@@ -43,82 +43,112 @@ jobs:
           cache-dependency-path: app/package-lock.json
 
       - name: Python dependencies, PyInstaller en Playwright installeren
-        shell: pwsh
+        shell: bash
         run: |
+          set -e
           python -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r requirements-dev.txt playwright
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m playwright install chromium
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Frontend lint en build (npm ci, lint, build)
-        working-directory: app
-        shell: pwsh
+        shell: bash
         run: |
-          npm ci
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run lint
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir -p test_output
+          cd app
+          (npm ci > ../test_output/npm_ci.log 2>&1 && npm run lint > ../test_output/npm_lint.log 2>&1 && npm run build > ../test_output/npm_build.log 2>&1)
+          rc=$?
+          cat ../test_output/npm_ci.log | tail -n 15
+          cat ../test_output/npm_lint.log | tail -n 20
+          cat ../test_output/npm_build.log | tail -n 25
+          echo "$rc" > ../test_output/rc_frontend.txt
+          exit 0
 
       - name: Volledige pytest-suite op Windows (inclusief echte obs64.exe procesdetectietest)
-        shell: pwsh
+        shell: bash
         run: |
-          python -m pytest tests --ignore=tests/test_stress_1000.py -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir -p test_output
+          python -m pytest tests --ignore=tests/test_stress_1000.py -v --junitxml=test_output/pytest_unit.xml > test_output/pytest_unit.log 2>&1
+          echo $? > test_output/rc_pytest_unit.txt
+          tail -n 60 test_output/pytest_unit.log
+
+      - name: Push tussenlog pytest naar tijdelijke tag zodat fouten direct te lezen zijn (geen branch)
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f test_output
+          git commit --allow-empty -m "Tussenlog pytest run ${{ github.run_id }}" > /dev/null
+          git push origin "HEAD:refs/tags/ci-artifact-${{ github.run_id }}" --force
 
       - name: 1000x stress-tests op Windows (7.000 hoofditeraties, incl. 1000 apply/rollback cycli)
-        shell: pwsh
+        shell: bash
         env:
           STRESS_RESULTS_FILE: ${{ github.workspace }}\test_output\stress_1000_results.json
         run: |
-          New-Item -ItemType Directory -Force -Path "test_output" | Out-Null
-          python -m pytest tests/test_stress_1000.py -v --durations=10
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir -p test_output
+          python -m pytest tests/test_stress_1000.py -v --durations=10 --junitxml=test_output/stress_1000.xml > test_output/stress_1000.log 2>&1
+          echo $? > test_output/rc_stress_1000.txt
+          tail -n 40 test_output/stress_1000.log
 
       - name: Bouwen van OBS4KOptimizer.exe via build.bat (PyInstaller op Windows)
-        shell: pwsh
+        shell: bash
         run: |
-          cmd /c build.bat
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir -p test_output
+          cmd //c build.bat > test_output/build_bat.log 2>&1
+          echo $? > test_output/rc_build_bat.txt
+          tail -n 60 test_output/build_bat.log
+
+      - name: Push log PyInstaller build naar tijdelijke tag (geen branch)
+        if: always()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f test_output
+          if [ -f "dist/OBS4KOptimizer.exe" ]; then git add -f dist/OBS4KOptimizer.exe; fi
+          git commit --allow-empty -m "Tussenlog build run ${{ github.run_id }}" > /dev/null
+          git push origin "HEAD:refs/tags/ci-artifact-${{ github.run_id }}" --force
 
       - name: Echte OBS4KOptimizer.exe op Windows massaal testen (CLI, dubbelklik 8090, 1000x API/apply/reset, obs64.exe blokkade, Playwright)
-        shell: pwsh
+        shell: bash
         timeout-minutes: 90
         env:
           OBS4K_EXE: ${{ github.workspace }}\dist\OBS4KOptimizer.exe
           TEST_RESULTS_DIR: ${{ github.workspace }}\test_output
         run: |
-          python scripts/windows_exe_test.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir -p test_output
+          python scripts/windows_exe_test.py > test_output/windows_exe_live.log 2>&1
+          echo $? > test_output/rc_windows_exe_live.txt
+          tail -n 80 test_output/windows_exe_live.log
 
-      - name: Upload .exe build als GitHub Artifact
+      - name: Tussentijdse en uiteindelijke testlogs klaarzetten in tijdelijke git-tag (raakt GEEN enkele branch)
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: OBS4KOptimizer-exe
-          path: dist/OBS4KOptimizer.exe
-          if-no-files-found: warn
-          retention-days: 14
+        shell: bash
+        run: |
+          # Ook tussentijds kunnen we handmatig 'workflow_dispatch' of de tag bekijken; hier zetten we ze alvast in de tag!
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f test_output
+          if [ -f "dist/OBS4KOptimizer.exe" ]; then git add -f dist/OBS4KOptimizer.exe; fi
+          git commit --allow-empty -m "CI testlogs en build voor run ${{ github.run_id }} (tijdelijke tag)" > /dev/null
+          git push origin "HEAD:refs/tags/ci-artifact-${{ github.run_id }}" --force
 
-      - name: Upload testlogs, JSON-resultaten en screenshots als GitHub Artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: OBS4KOptimizer-testresultaten
-          path: test_output/
-          if-no-files-found: warn
-          retention-days: 30
+      - name: Eindverdict — alle testdelen moeten geslaagd zijn
+        shell: bash
+        run: |
+          echo "Samenvatting exit codes van elke testfase:"
+          fail=0
+          for f in test_output/rc_*.txt; do
+            val=$(tr -d ' \r\n' < "$f")
+            echo "$f = $val"
+            if [ "$val" != "0" ]; then fail=1; fi
+          done
+          exit $fail
 
-      - name: GitHub Release aanmaken met de geteste Windows .exe (alleen als alle tests groen zijn!)
-        shell: pwsh
+      - name: GitHub Release aanmaken met de 100% groen geteste Windows .exe
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "obs4k-win-r${{ github.run_number }}-a${{ github.run_attempt }}"
-          $title = "OBS 4K Optimizer Windows .exe (1000x getest) - run ${{ github.run_number }}"
-          $notes = "Automatisch gebouwd op GitHub Actions ``windows-latest`` voor branch ``arena/6358a189-obs-optimal`` (commit ${{ github.sha }}).`n`nDownload ``OBS4KOptimizer.exe`` en dubbelklik erop: het Nederlandse dashboard opent op http://127.0.0.1:8090.`n`nBekijk ook ``windows_exe_test_report.txt`` voor de testresultaten op deze build."
-          gh release create $tag "dist/OBS4KOptimizer.exe" "test_output/windows_exe_test_report.txt" "test_output/windows_exe_test_results.json" "test_output/stress_1000_results.json" --target "${{ github.sha }}" --title $title --notes $notes
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tag="obs4k-win-r${{ github.run_number }}-a${{ github.run_attempt }}"
+          gh release create "$tag" "dist/OBS4KOptimizer.exe" "test_output/windows_exe_test_report.txt" "test_output/windows_exe_test_results.json" "test_output/stress_1000_results.json" --target "${{ github.sha }}" --title "OBS 4K Optimizer Windows .exe (1000x getest) - run ${{ github.run_number }}" --notes "Automatisch gebouwd en massaal getest op GitHub Actions windows-latest voor branch arena/6358a189-obs-optimal (commit ${{ github.sha }}). Dubbelklik OBS4KOptimizer.exe en het Nederlandse dashboard opent op http://127.0.0.1:8090"
