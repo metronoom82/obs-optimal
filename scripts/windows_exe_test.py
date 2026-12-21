@@ -1124,12 +1124,18 @@ def run_playwright_suite(
             except Exception:
                 badge_ok = False
 
-            btn_blocked = page.locator("button", has_text="Sluit OBS eerst af").first
-            btn_disabled = btn_blocked.is_visible() and btn_blocked.is_disabled()
+            apply_blocked = page.get_by_test_id("apply-submit-button")
+            apply_blocked.wait_for(state="visible", timeout=30000)
+            btn_txt = (apply_blocked.inner_text() or "").strip()
+            btn_disabled = apply_blocked.is_visible() and apply_blocked.is_disabled() and "Sluit OBS eerst af" in btn_txt
+            sha_before_btn_click = dir_sha256_map(obs_dir)
+            apply_blocked.evaluate("(el) => el.click()")
+            time.sleep(0.5)
+            btn_click_no_effect = dir_sha256_map(obs_dir) == sha_before_btn_click
             page.screenshot(path=str(shots_dir / "06_obs_draait_geblokkeerd_in_browser.png"), full_page=True)
-            record(cat, "Zolang dummy obs64.exe draait toont de .exe UI badge 'OBS draait — sluit OBS voor Apply' en is de Apply-knop disabled ('Sluit OBS eerst af')",
-                   saw_true_api and badge_ok and btn_disabled,
-                   f"api_obs_running={saw_true_api}, badge={badge_ok}, knop_disabled={btn_disabled}")
+            record(cat, "Zolang dummy obs64.exe draait toont de .exe UI badge 'OBS draait — sluit OBS voor Apply' en is de hoofd-Apply-knop disabled ('Sluit OBS eerst af om toe te passen') zonder effect bij klik",
+                   saw_true_api and badge_ok and btn_disabled and btn_click_no_effect,
+                   f"api_obs_running={saw_true_api}, badge={badge_ok}, hoofdknop_disabled={btn_disabled}, knoptekst={btn_txt!r}, klik_zonder_effect={btn_click_no_effect}")
 
             close_own_process(dummy_proc, "Playwright dummy obs64.exe")
             dummy_proc = None

@@ -188,15 +188,18 @@ export default function Configure() {
               </p>
             </div>
             <Button
+              data-testid="apply-submit-button"
               onClick={() => void applySettings()}
               disabled={isApplying || isRollingBack || obsRunning}
-              className="gradient-primary text-primary-foreground font-semibold glow-primary"
+              className="gradient-primary text-primary-foreground font-semibold glow-primary disabled:opacity-40 disabled:shadow-none disabled:saturate-0"
               size="lg"
             >
               {isApplying ? (
                 <>
                   <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Bezig met back-up maken en schrijven...
                 </>
+              ) : obsRunning ? (
+                'Sluit OBS eerst af om toe te passen'
               ) : (
                 'Back-up maken & Configuratie toepassen'
               )}
