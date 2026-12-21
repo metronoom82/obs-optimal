@@ -1,0 +1,112 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 220 15% 8%;
+    --foreground: 210 20% 95%;
+    --card: 220 15% 11%;
+    --card-foreground: 210 20% 95%;
+    --popover: 220 15% 11%;
+    --popover-foreground: 210 20% 95%;
+    --primary: 190 100% 45%;
+    --primary-foreground: 220 15% 8%;
+    --secondary: 220 15% 16%;
+    --secondary-foreground: 210 20% 95%;
+    --muted: 220 15% 16%;
+    --muted-foreground: 210 10% 55%;
+    --accent: 160 100% 40%;
+    --accent-foreground: 220 15% 8%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 220 15% 18%;
+    --input: 220 15% 18%;
+    --ring: 190 100% 45%;
+    --radius: 0.625rem;
+    --sidebar-background: 220 15% 6%;
+    --sidebar-foreground: 210 20% 90%;
+    --sidebar-primary: 190 100% 45%;
+    --sidebar-primary-foreground: 220 15% 8%;
+    --sidebar-accent: 220 15% 14%;
+    --sidebar-accent-foreground: 210 20% 95%;
+    --sidebar-border: 220 15% 16%;
+    --sidebar-ring: 190 100% 45%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}
+
+@layer utilities {
+  .animate-pulse-slow {
+    animation: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+  
+  .gradient-primary {
+    background: linear-gradient(135deg, hsl(190 100% 45%), hsl(160 100% 40%));
+  }
+  
+  .text-gradient {
+    background: linear-gradient(135deg, hsl(190 100% 55%), hsl(160 100% 50%));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+  
+  .glow-primary {
+    box-shadow: 0 0 20px hsl(190 100% 45% / 0.3), 0 0 40px hsl(190 100% 45% / 0.1);
+  }
+  
+  .glow-accent {
+    box-shadow: 0 0 20px hsl(160 100% 40% / 0.3), 0 0 40px hsl(160 100% 40% / 0.1);
+  }
+  
+  .scan-line {
+    background: linear-gradient(180deg, transparent, hsl(190 100% 45% / 0.8), transparent);
+    animation: scan 2s linear infinite;
+  }
+  
+  .card-glass {
+    @apply bg-card/80 backdrop-blur-xl border border-border/50;
+  }
+}
+
+@keyframes scan {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-slide-in {
+  animation: slideIn 0.5s ease-out forwards;
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.3s ease-out forwards;
+}
