@@ -135,6 +135,84 @@ def test_start_bat_uses_venv_and_poll_and_never_kills_processes():
     assert "powershell" in content, "START.bat moet pollen op geslaagde HTTP-status vóór browser wordt geopend"
 
 
+def test_start_bat_opent_edge_venster_met_browser_terugval():
+    """START.bat opent het dashboard in een los Edge-venster (msedge --app=) met browser-terugval."""
+    content = (REPO / "START.bat").read_text(encoding="utf-8").lower()
+    assert "--app=" in content, "START.bat moet msedge --app= gebruiken voor een los venster"
+    assert "msedge.exe" in content, "START.bat moet msedge.exe zoeken"
+    assert "call :open_dashboard" in content, "START.bat moet de gedeelde open-subroutine aanroepen"
+    # Terugvalpad aanwezig (gewone browser-open als Edge ontbreekt)
+    assert 'start "" "%app_url%"' in content
+
+
+def test_serve_flags_browser_en_no_browser():
+    """--browser (default browser) en --no-browser (niets openen) blijven bestaan naast venster-default."""
+    from obs_4k_optimizer.main import parse_arguments
+
+    a_default = parse_arguments(["--serve"])
+    assert a_default.serve and not a_default.browser and not a_default.no_browser
+    a_browser = parse_arguments(["--serve", "--browser"])
+    assert a_browser.browser
+    a_none = parse_arguments(["--serve", "--no-browser"])
+    assert a_none.no_browser
+
+
+def test_open_dashboard_valt_terug_op_browser_zonder_edge(monkeypatch):
+    """Zonder Edge (bijv. Linux of Edge weg) opent open_dashboard gewoon de default browser."""
+    import webbrowser
+
+    from obs_4k_optimizer import main as main_mod
+
+    assert main_mod._find_edge_executable() is None, "Zonder Windows mag er geen Edge worden gevonden"
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda u: opened.append(u) or True)
+    result = main_mod.open_dashboard("http://127.0.0.1:8090")
+    assert result == "browser"
+    assert opened == ["http://127.0.0.1:8090"]
+
+
+def test_open_dashboard_opent_edge_venster(monkeypatch, tmp_path):
+    """Met Edge beschikbaar opent open_dashboard een los --app-venster met eigen profiel."""
+    import subprocess as subprocess_mod
+    import webbrowser
+
+    from obs_4k_optimizer import main as main_mod
+
+    fake_edge = tmp_path / "msedge.exe"
+    fake_edge.write_text("", encoding="utf-8")
+    popen_calls = []
+
+    class _FakeProc:
+        returncode = None
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append((list(cmd), kwargs))
+        return _FakeProc()
+
+    monkeypatch.setattr(main_mod.sys, "platform", "win32")
+    monkeypatch.setattr(main_mod, "_find_edge_executable", lambda: str(fake_edge))
+    monkeypatch.setattr(subprocess_mod, "Popen", fake_popen)
+
+    result = main_mod.open_dashboard("http://127.0.0.1:8090")
+    assert result == "venster"
+    assert popen_calls, "Popen moet met msedge worden aangeroepen"
+    cmd, kwargs = popen_calls[0]
+    assert cmd[0] == str(fake_edge)
+    assert "--app=http://127.0.0.1:8090" in cmd
+    assert any(str(a).startswith("--user-data-dir=") for a in cmd), "Eigen profiel vereist (gescheiden van gebruikers-Edge)"
+    # Geen consolevenster van het kindproces
+    assert kwargs.get("stdout") is subprocess_mod.DEVNULL
+
+    # --browser-force: geen Edge-poging, gewoon de browser
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda u: opened.append(u))
+    popen_calls.clear()
+    assert main_mod.open_dashboard("http://127.0.0.1:8090", prefer_window=False) == "browser"
+    assert popen_calls == []
+    assert opened == ["http://127.0.0.1:8090"]
+
+
 def test_install_bat_creates_venv():
     raw = (REPO / "INSTALL.bat").read_text(encoding="utf-8")
     low = raw.lower()
