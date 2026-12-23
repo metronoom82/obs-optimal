@@ -544,8 +544,11 @@ def main() -> int:
         # 3. Dubbelklik-simulatie (geen argumenten -> poort 8090!) vanuit lege cwd
         # =====================================================================
         assert wait_port_free(8090, timeout=10), "Poort 8090 was bezet op de CI-runner voor de dubbelklik-test!"
+        # Deze ene start test de dubbelklik-feature (venster openen) -> OBS4K_NO_BROWSER MOET uit.
+        env_dc = dict(base_env)
+        env_dc.pop("OBS4K_NO_BROWSER", None)
         dc_proc, dc_log, dc_base = start_server(
-            exe_standalone, 8090, base_env, work_root / "empty_cwd", logs_dir, "dubbelklik_8090", double_click=True
+            exe_standalone, 8090, env_dc, work_root / "empty_cwd", logs_dir, "dubbelklik_8090", double_click=True
         )
         st_code, st_body, _ = http_call(dc_base, "GET", "/api/status")
         record("Dubbelklik (0 args -> 8090)", "/api/status antwoordt op http://127.0.0.1:8090/api/status met juiste naam en obs_running=False",
@@ -592,8 +595,25 @@ def main() -> int:
             except Exception:
                 pass
             time.sleep(1.0)
+        edge_detail = f"gevonden msedge pid's met --app-URL: {edge_pids}"
+        if not edge_pids:
+            # Diagnostiek voor de volgende run: laat álle msedge-commando's zien (max 5, afgekapt).
+            try:
+                ps_all = (
+                    "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedge.exe' } | "
+                    "ForEach-Object { $_.CommandLine }"
+                )
+                pr_all = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_all],
+                    capture_output=True, text=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                all_cmds = [ln.strip()[:300] for ln in (pr_all.stdout or "").splitlines() if ln.strip()][:5]
+                edge_detail += f"; alle msedge-commando's: {all_cmds}"
+            except Exception as e:
+                edge_detail += f"; diagnostiek mislukt: {e}"
         record("Dubbelklik venster", "Dubbelklik opent het dashboard in een los Edge-app-venster (msedge --app=... :8090) i.p.v. een browsertab",
-               bool(edge_pids), f"gevonden msedge pid's met --app-URL: {edge_pids}")
+               bool(edge_pids), edge_detail)
 
         # Ruim het test-venster weer op (best-effort; eigen testproces, geen taakbeheer-functies)
         if edge_pids:
