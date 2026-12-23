@@ -594,8 +594,25 @@ def generate_settings_summary(settings: Dict[str, Any]) -> str:
         f"{audio_norm['num_tracks']} sporen opgenomen (RecTracks={audio_norm['rec_tracks']})"
     )
     for i in range(audio_norm["num_tracks"]):
-        lines.append(f"  Spoor {i + 1}: {audio_norm['track_names'][i]}")
-    if audio_norm["include_mix"]:
+        label = (
+            audio_norm["track_names"][i]
+            if i < len(audio_norm["track_names"])
+            else f"Spoor {i + 1}"
+        )
+        lines.append(f"  Spoor {i + 1}: {label}")
+    if audio_norm.get("routing") is not None:
+        lines.append(
+            "  Routing: "
+            + ", ".join(
+                f"{kind}={mask}"
+                for kind, mask in (
+                    ("game", audio_norm["desktop_mixers"]),
+                    ("mic", audio_norm["mic_mixers"]),
+                    ("discord", audio_norm.get("discord_mixers", 0)),
+                )
+            )
+        )
+    elif audio_norm["include_mix"]:
         lines.append(f"  Mixbron-routing: mic mixers={audio_norm['mic_mixers']}, systeem mixers={audio_norm['desktop_mixers']}")
 
     warnings = settings.get("warnings") or []

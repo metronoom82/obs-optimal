@@ -28,18 +28,36 @@ niet aan. Het aanpassen van bron-`mixers` gebeurt uitsluitend in het scene-copy
 object dat door config_writer wordt weggeschreven naar `4K Optimizer.json`.
 """
 
+import copy
 import json
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .constants import (
+    AUDIO_SOURCE_KINDS,
+    APP_CAPTURE_PRIORITY_EXE,
+    APP_CAPTURE_SOURCE_ID,
+    DEFAULT_FILTER_PRESET,
+    DEFAULT_ROUTING,
     DEFAULT_TRACK_NAMES,
+    DEFAULT_TRACK_NAMES_4,
     DEFAULT_TRACK_BITRATE_KBPS,
     DESKTOP_GLOBAL_KEYS,
     DESKTOP_SOURCE_IDS,
+    DISCORD_SOURCE_NAME,
+    DISCORD_SOURCE_UUID,
+    FILTER_FIELD_RANGES,
+    FILTER_FIELDS,
+    FILTER_NAME_SUFFIX,
+    FILTER_PRESETS,
+    FILTER_PRESET_VALUES,
+    GAME_SOURCE_NAME,
+    GAME_SOURCE_UUID,
     MIC_GLOBAL_KEYS,
     MIC_SOURCE_IDS,
+    ROUTING_TRACK_MAX,
+    ROUTING_TRACK_MIN,
     VALID_CHANNEL_SETUPS,
 )
 from .logger import get_logger
@@ -58,18 +76,169 @@ assert all(ch in VALID_CHANNEL_SETUPS for ch in ("Mono", "Stereo"))
 
 
 def clean_track_names(names: Any) -> List[str]:
-    """Geef een schone lijst van 3 spoorlabels (voor Track1Name..Track3Name)."""
+    """Geef een schone lijst van spoorlabels (3 namen, of 4 als er 4 zijn aangeleverd).
+
+    - 3 ingevoerde namen -> legacy model (Track1Name..Track3Name), precies zoals altijd.
+    - 4 ingevoerde namen -> uitgebreid model met spoor 4 (Track1Name..Track4Name).
+    - Een lege positie krijgt de standaardnaam vóór die positie (dus een lege 4e naam
+      wordt "Alles", geen "Game").
+    """
+    raw = names if isinstance(names, list) else []
+    want4 = len(raw) >= 4
+    target = 4 if want4 else 3
+    defaults = DEFAULT_TRACK_NAMES_4 if want4 else DEFAULT_TRACK_NAMES
     clean: List[str] = []
-    if isinstance(names, list):
-        for item in names[:3]:
-            if isinstance(item, str) and item.strip():
-                # Newlines verwijderen voor INI-veiligheid
-                clean.append(" ".join(item.strip().split()))
-    for fallback in DEFAULT_TRACK_NAMES:
-        if len(clean) >= 3:
-            break
-        clean.append(fallback)
-    return clean[:3]
+    for i, item in enumerate(raw[:target]):
+        if isinstance(item, str) and item.strip():
+            # Newlines/spaties samenpersen voor INI-veiligheid
+            clean.append(" ".join(item.strip().split()))
+        else:
+            # Lege of niet-tekstuele plek: standaardnaam voor precies die positie.
+            clean.append(defaults[i])
+    for i in range(len(clean), target):
+        clean.append(defaults[i])
+    return clean[:target]
+
+
+def tracks_to_mask(tracks: Any) -> int:
+    """Zet een lijst spoor-nummers (1..4) om naar een OBS mixers/RecTracks bitmask."""
+    mask = 0
+    if isinstance(tracks, (list, tuple)):
+        for t in tracks:
+            try:
+                ti = int(t)
+            except (TypeError, ValueError):
+                continue
+            if ROUTING_TRACK_MIN <= ti <= ROUTING_TRACK_MAX:
+                mask |= 1 << (ti - 1)
+    return mask
+
+
+def normalize_routing(routing: Any) -> Dict[str, List[int]]:
+    """Schoon een routing-dict op naar {mic/game/discord: [unieke sporen 1..4]} (gesorteerd)."""
+    raw = routing if isinstance(routing, dict) else {}
+    out: Dict[str, List[int]] = {}
+    for kind in AUDIO_SOURCE_KINDS:
+        value = raw.get(kind, DEFAULT_ROUTING[kind])
+        tracks: List[int] = []
+        if isinstance(value, (list, tuple)):
+            for v in value:
+                try:
+                    t = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if ROUTING_TRACK_MIN <= t <= ROUTING_TRACK_MAX and t not in tracks:
+                    tracks.append(t)
+        else:
+            tracks = list(DEFAULT_ROUTING[kind])
+        out[kind] = sorted(tracks)
+    return out
+
+
+def normalize_filter_cfg(cfg: Any) -> Optional[Dict[str, Any]]:
+    """Schoon filter-instellingen op: enabled + preset + per-bron waarden binnen OBS-grenzen."""
+    if not isinstance(cfg, dict):
+        return None
+    enabled = bool(cfg.get("enabled", True))
+    preset = str(cfg.get("preset", DEFAULT_FILTER_PRESET))
+    if preset not in FILTER_PRESETS:
+        preset = DEFAULT_FILTER_PRESET
+    base = FILTER_PRESET_VALUES.get(preset) or FILTER_PRESET_VALUES[DEFAULT_FILTER_PRESET]
+    raw_sources = cfg.get("sources") if isinstance(cfg.get("sources"), dict) else {}
+    sources: Dict[str, Dict[str, float]] = {}
+    for kind in AUDIO_SOURCE_KINDS:
+        vals: Dict[str, float] = dict(base[kind])
+        kv = raw_sources.get(kind)
+        if isinstance(kv, dict):
+            for field in FILTER_FIELDS:
+                if field in kv:
+                    try:
+                        num = float(kv[field])
+                    except (TypeError, ValueError):
+                        continue
+                    lo, hi = FILTER_FIELD_RANGES[field]
+                    vals[field] = min(max(num, lo), hi)
+        sources[kind] = vals
+    return {"enabled": enabled, "preset": preset, "sources": sources}
+
+
+def _clean_process_name(value: Any) -> str:
+    """Procesnaam veilig maken voor het OBS `window`-veld (geen ':', '/', '\\', max 120 tekens)."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(ch for ch in value.strip() if ch.isprintable() and ch not in ":/\\")
+    return cleaned[:120]
+
+
+def normalize_app_capture(cfg: Any) -> Dict[str, Any]:
+    """Application Audio Capture-voorkeuren: Discord aan/uit + procesnamen voor Discord en spel."""
+    raw = cfg if isinstance(cfg, dict) else {}
+    discord_process = _clean_process_name(raw.get("discord_process", "Discord.exe")) or "Discord.exe"
+    game_process = _clean_process_name(raw.get("game_process", ""))
+    return {
+        "discord_enabled": bool(raw.get("discord_enabled", True)),
+        "discord_process": discord_process,
+        "game_process": game_process,
+    }
+
+
+def build_filter_chain(kind: str, filter_cfg: Any) -> Optional[List[Dict[str, Any]]]:
+    """Bouw de OBS-filterketen gain -> compressor -> limiter voor een bron-soort.
+
+    Geverifieerd tegen obs-studio broncode: de JSON `filters`-array op een bron-object staat in
+    VERWERKINGSVOLGORDE (obs.c: obs_save_source spelled de interne array om bij opslaan, en
+    obs_load_source_type voegt toe met da_insert(0) -> filters[0] wordt als eerste verwerkt in
+    filter_async_audio). Instellingen: gain "db", compressor "ratio"/"threshold"/"attack_time"/
+    "release_time"/"output_gain"/"sidechain_source", limiter "threshold"/"release_time".
+    """
+    if not isinstance(filter_cfg, dict) or not filter_cfg.get("enabled"):
+        return None
+    if str(filter_cfg.get("preset", DEFAULT_FILTER_PRESET)) == "uit":
+        return None
+    values = (filter_cfg.get("sources") or {}).get(kind) or FILTER_PRESET_VALUES[DEFAULT_FILTER_PRESET][kind]
+    return [
+        {
+            "id": "gain_filter",
+            "name": f"Gain{FILTER_NAME_SUFFIX}",
+            "enabled": True,
+            "settings": {"db": round(float(values["gain_db"]), 1)},
+        },
+        {
+            "id": "compressor_filter",
+            "name": f"Compressor{FILTER_NAME_SUFFIX}",
+            "enabled": True,
+            "settings": {
+                "ratio": round(float(values["ratio"]), 1),
+                "threshold": round(float(values["threshold_db"]), 1),
+                "attack_time": int(values["attack_ms"]),
+                "release_time": int(values["release_ms"]),
+                "output_gain": round(float(values["makeup_db"]), 1),
+                "sidechain_source": "none",
+            },
+        },
+        {
+            "id": "limiter_filter",
+            "name": f"Limiter{FILTER_NAME_SUFFIX}",
+            "enabled": True,
+            "settings": {"threshold": round(float(values["limiter_db"]), 1), "release_time": 60},
+        },
+    ]
+
+
+def _attach_filters(source_obj: Dict[str, Any], chain: Optional[List[Dict[str, Any]]]) -> bool:
+    """Zet onze eigen filterketen op een bron-object; bestaande (gebruikers-)filters blijven ervoor staan."""
+    existing = [f for f in source_obj.get("filters", []) if isinstance(f, dict)]
+    kept = [f for f in existing if not str(f.get("name", "")).endswith(FILTER_NAME_SUFFIX)]
+    if chain is None:
+        if len(kept) != len(existing):
+            if kept:
+                source_obj["filters"] = kept
+            else:
+                source_obj.pop("filters", None)
+            return True
+        return False
+    source_obj["filters"] = kept + copy.deepcopy(chain)
+    return True
 
 
 def build_audio_settings(
@@ -81,6 +250,11 @@ def build_audio_settings(
 
     Beide invoerdicts zijn optioneel; velden die ontbreken vallen terug op standaard
     (48 kHz, Stereo, mix aan, namen Microfoon / Systeemgeluid / Mix).
+
+    Nieuw (audio-extra): als `routing` een dict is, geldt het uitgebreide model met
+    instelbare sporen 1..4 (game/mic/discord), optionele filterketens (`filters`) en
+    Application Audio Capture (`app_capture`). Zonder `routing` blijft het legacy
+    3-sporen model (include_mix) exact zoals altijd werken.
     """
     merged: Dict[str, Any] = {}
     if isinstance(base, dict):
@@ -109,15 +283,29 @@ def build_audio_settings(
 
     track_names = clean_track_names(merged.get("track_names", DEFAULT_TRACK_NAMES))
 
-    if include_mix:
+    routing_raw = merged.get("routing")
+    routing = normalize_routing(routing_raw) if isinstance(routing_raw, dict) else None
+    filter_cfg = normalize_filter_cfg(merged.get("filters"))
+    app_capture = normalize_app_capture(merged.get("app_capture")) if routing is not None else None
+
+    if routing is not None:
+        mic_mixers = tracks_to_mask(routing["mic"])
+        desktop_mixers = tracks_to_mask(routing["game"])
+        discord_mixers = tracks_to_mask(routing["discord"])
+        rec_tracks = mic_mixers | desktop_mixers | discord_mixers
+        used_tracks = routing["mic"] + routing["game"] + routing["discord"]
+        num_tracks = max(used_tracks) if used_tracks else 1
+    elif include_mix:
         rec_tracks = 7      # 1 | 2 | 4  -> sporen 1, 2 en 3 opnemen
         mic_mixers = 5      # 1 | 4      -> sporen 1 en 3
         desktop_mixers = 6  # 2 | 4      -> sporen 2 en 3
+        discord_mixers = 0  # geen Discord-bron in het legacy model
         num_tracks = 3
     else:
         rec_tracks = 3      # 1 | 2      -> sporen 1 en 2 opnemen
         mic_mixers = 1      # alleen spoor 1
         desktop_mixers = 2  # alleen spoor 2
+        discord_mixers = 0
         num_tracks = 2
 
     return {
@@ -128,8 +316,12 @@ def build_audio_settings(
         "rec_tracks": rec_tracks,
         "mic_mixers": mic_mixers,
         "desktop_mixers": desktop_mixers,
+        "discord_mixers": discord_mixers,
         "track_names": track_names,
         "track_bitrate_kbps": DEFAULT_TRACK_BITRATE_KBPS,
+        "routing": routing,
+        "filters": filter_cfg,
+        "app_capture": app_capture,
     }
 
 
@@ -139,6 +331,9 @@ def get_default_saved_audio_preferences() -> Dict[str, Any]:
         "include_mix": True,
         "track_names": list(DEFAULT_TRACK_NAMES),
         "sample_rate": 48000,
+        "routing": None,
+        "filters": None,
+        "app_capture": None,
     }
 
 
@@ -152,7 +347,7 @@ def load_audio_preferences() -> Dict[str, Any]:
             if isinstance(data, dict):
                 block = data.get("audio") if isinstance(data.get("audio"), dict) else data
                 if isinstance(block, dict):
-                    for k in ("include_mix", "track_names", "sample_rate"):
+                    for k in ("include_mix", "track_names", "sample_rate", "routing", "filters", "app_capture"):
                         if k in block:
                             prefs[k] = block[k]
     except Exception as e:
@@ -164,10 +359,16 @@ def load_audio_preferences() -> Dict[str, Any]:
         sr = 48000
     if sr not in (44100, 48000):
         sr = 48000
+    routing_raw = prefs.get("routing")
+    filters_raw = prefs.get("filters")
+    app_raw = prefs.get("app_capture")
     return {
         "include_mix": bool(prefs.get("include_mix", True)),
         "track_names": clean_track_names(prefs.get("track_names")),
         "sample_rate": sr,
+        "routing": normalize_routing(routing_raw) if isinstance(routing_raw, dict) else None,
+        "filters": normalize_filter_cfg(filters_raw),
+        "app_capture": normalize_app_capture(app_raw) if isinstance(app_raw, dict) else None,
     }
 
 
@@ -200,11 +401,24 @@ def _save_audio_preferences_locked(prefs: Dict[str, Any]) -> Dict[str, Any]:
                     updates["sample_rate"] = sr
             except (TypeError, ValueError):
                 pass
+        if "routing" in prefs:
+            updates["routing"] = (
+                normalize_routing(prefs["routing"]) if isinstance(prefs["routing"], dict) else None
+            )
+        if "filters" in prefs:
+            updates["filters"] = normalize_filter_cfg(prefs["filters"])
+        if "app_capture" in prefs:
+            updates["app_capture"] = (
+                normalize_app_capture(prefs["app_capture"]) if isinstance(prefs["app_capture"], dict) else None
+            )
 
     clean = {
         "include_mix": updates.get("include_mix", current["include_mix"]),
         "track_names": updates.get("track_names", current["track_names"]),
         "sample_rate": updates.get("sample_rate", current["sample_rate"]),
+        "routing": updates.get("routing", current["routing"]),
+        "filters": updates.get("filters", current["filters"]),
+        "app_capture": updates.get("app_capture", current["app_capture"]),
     }
 
     path = utils.get_preferences_path()
@@ -259,28 +473,253 @@ def write_track_keys_into_advout(ini: ObsIni, cfg: Dict[str, Any]) -> None:
     ini.set("AdvOut", "RecTracks", int(cfg["rec_tracks"]))
     names = clean_track_names(cfg["track_names"])
     for idx in range(1, 7):
-        label = names[idx - 1] if idx <= 3 else f"Spoor {idx}"
+        label = names[idx - 1] if idx <= len(names) else f"Spoor {idx}"
         ini.set("AdvOut", f"Track{idx}Name", label)
     for idx in range(1, 7):
         ini.set("AdvOut", f"Track{idx}Bitrate", cfg["track_bitrate_kbps"])
+
+
+def _find_target_scene(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Vind de doel-scène in een scene-collectie (huidige/programma-scene, anders de eerste 'scene')."""
+    current = data.get("current_program_scene") or data.get("current_scene")
+    candidates: List[Dict[str, Any]] = []
+    for key in ("sources", "scenes"):
+        arr = data.get(key)
+        if isinstance(arr, list):
+            candidates.extend(e for e in arr if isinstance(e, dict) and e.get("id") == "scene")
+    if isinstance(current, str) and current:
+        for cand in candidates:
+            if cand.get("name") == current:
+                return cand
+    return candidates[0] if candidates else None
+
+
+def _find_source_by_name(data: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
+    """Zoek een bron-object (top-level lijsten + geneste 'sources') op naam."""
+    for key in ("sources", "scenes"):
+        arr = data.get(key)
+        if not isinstance(arr, list):
+            continue
+        stack: List[Any] = list(arr)
+        while stack:
+            item = stack.pop(0)
+            if not isinstance(item, dict):
+                continue
+            if item.get("name") == name:
+                return item
+            nested = item.get("sources")
+            if isinstance(nested, list):
+                stack.extend(nested)
+    return None
+
+
+def _ensure_app_capture_source(
+    data: Dict[str, Any],
+    *,
+    name: str,
+    kind: str,
+    process: str,
+    mask: int,
+    filter_cfg: Optional[Dict[str, Any]],
+    uuid: str,
+) -> int:
+    """
+    Maak (of werk bij) een Application Audio Capture bron + scene-item in de scene-collectie-KOPIE.
+
+    Geverifieerd tegen obs-studio broncode:
+    - settings `window` = "titel:klasse:exe" (lege delen toegestaan; strlist_split met include_empty),
+    - `priority` = 2 (WINDOW_PRIORITY_EXE) matcht uitsluitend op de executable-naam,
+    - bron-object hoort in de top-level `sources`-lijst (OBSBasic_SceneCollections.cpp Save),
+    - scene-item verwijst met `source_uuid` (36 tekens) + naam naar de bron (obs-scene.c scene_load_item
+      valt terug op naam als uuid niet gevonden wordt), met `visible: true` (standaard is false!).
+    Geeft 1 terug als de bron nieuw was, anders 0.
+    """
+    window_value = f"::{process}"
+    src = _find_source_by_name(data, name)
+    created = 0
+    if src is None:
+        src = {
+            "id": APP_CAPTURE_SOURCE_ID,
+            "name": name,
+            "uuid": uuid,
+            "settings": {"window": window_value, "priority": APP_CAPTURE_PRIORITY_EXE},
+            "mixers": mask,
+            "volume": 1.0,
+            "balance": 0.5,
+            "sync": 0,
+            "enabled": True,
+            "muted": False,
+        }
+        top = data.get("sources")
+        if not isinstance(top, list):
+            top = []
+            data["sources"] = top
+        top.append(src)
+        created = 1
+    else:
+        settings = dict(src.get("settings")) if isinstance(src.get("settings"), dict) else {}
+        settings.update({"window": window_value, "priority": APP_CAPTURE_PRIORITY_EXE})
+        src["settings"] = settings
+        src["mixers"] = mask
+
+    _attach_filters(src, build_filter_chain(kind, filter_cfg))
+
+    scene = _find_target_scene(data)
+    if scene is not None:
+        if not isinstance(scene.get("settings"), dict):
+            scene["settings"] = {}
+        items = scene["settings"].get("items")
+        if not isinstance(items, list):
+            items = []
+            scene["settings"]["items"] = items
+        if not any(isinstance(i, dict) and i.get("name") == name for i in items):
+            max_id = 0
+            for i in items:
+                if isinstance(i, dict):
+                    try:
+                        max_id = max(max_id, int(i.get("id") or 0))
+                    except (TypeError, ValueError):
+                        pass
+            items.append(
+                {
+                    "name": name,
+                    "source_uuid": uuid,
+                    "visible": True,
+                    "locked": False,
+                    "rot": 0,
+                    "pos": {"x": 0.0, "y": 0.0},
+                    "scale": {"x": 1.0, "y": 1.0},
+                    "bounds": {"x": 0.0, "y": 0.0},
+                    "id": max_id + 1,
+                }
+            )
+    return created
+
+
+def _apply_routing_with_extras(
+    data: Dict[str, Any],
+    cfg: Dict[str, Any],
+    single_track: bool = False,
+) -> Dict[str, Any]:
+    """Routing-model: mixers per gekozen spoor + filterketens + Application Audio Capture bronnen."""
+    filter_cfg = cfg.get("filters")
+    app_capture = cfg.get("app_capture") or normalize_app_capture({})
+
+    mic_mask = 1 if single_track else int(cfg["mic_mixers"])
+    game_mask = 1 if single_track else int(cfg["desktop_mixers"])
+    discord_mask = 1 if single_track else int(cfg["discord_mixers"])
+    masks = {"mic": mic_mask, "game": game_mask, "discord": discord_mask}
+
+    stats: Dict[str, Any] = {
+        "mic_sources": 0,
+        "desktop_sources": 0,
+        "discord_sources": 0,
+        "mic_mixers": mic_mask,
+        "desktop_mixers": game_mask,
+        "discord_mixers": discord_mask,
+        "filters_attached": 0,
+        "app_capture_created": 0,
+        "model": "routing",
+    }
+
+    def route(obj: Dict[str, Any], kind: str) -> None:
+        obj["mixers"] = masks[kind]
+        if kind == "mic":
+            stats["mic_sources"] += 1
+        elif kind == "game":
+            stats["desktop_sources"] += 1
+        else:
+            stats["discord_sources"] += 1
+        if _attach_filters(obj, build_filter_chain(kind, filter_cfg)):
+            stats["filters_attached"] += 1
+
+    for key in MIC_GLOBAL_KEYS:
+        obj = data.get(key)
+        if isinstance(obj, dict):
+            route(obj, "mic")
+    for key in DESKTOP_GLOBAL_KEYS:
+        obj = data.get(key)
+        if isinstance(obj, dict):
+            route(obj, "game")
+
+    def visit_sources(items: Any) -> None:
+        if not isinstance(items, list):
+            return
+        for src in items:
+            if not isinstance(src, dict):
+                continue
+            sid = str(src.get("id", ""))
+            name = str(src.get("name", ""))
+            if name == DISCORD_SOURCE_NAME:
+                kind: Optional[str] = "discord"
+            elif name == GAME_SOURCE_NAME:
+                kind = "game"
+            elif sid in MIC_SOURCE_IDS:
+                kind = "mic"
+            elif sid in DESKTOP_SOURCE_IDS:
+                # Let op: wasapi_process_output_capture (Application Audio Capture) valt hieronder;
+                # alleen onze eigen gemarkeerde bronnen krijgen de Discord/Spel-routing.
+                kind = "game"
+            else:
+                kind = None
+            if kind is not None:
+                route(src, kind)
+            nested = src.get("sources")
+            if isinstance(nested, list):
+                visit_sources(nested)
+
+    visit_sources(data.get("sources"))
+    visit_sources(data.get("scenes"))
+
+    if app_capture.get("discord_enabled") and app_capture.get("discord_process") and discord_mask > 0:
+        stats["app_capture_created"] += _ensure_app_capture_source(
+            data,
+            name=DISCORD_SOURCE_NAME,
+            kind="discord",
+            process=str(app_capture["discord_process"]),
+            mask=discord_mask,
+            filter_cfg=filter_cfg,
+            uuid=DISCORD_SOURCE_UUID,
+        )
+    if app_capture.get("game_process") and game_mask > 0:
+        stats["app_capture_created"] += _ensure_app_capture_source(
+            data,
+            name=GAME_SOURCE_NAME,
+            kind="game",
+            process=str(app_capture["game_process"]),
+            mask=game_mask,
+            filter_cfg=filter_cfg,
+            uuid=GAME_SOURCE_UUID,
+        )
+    return stats
 
 
 def apply_audio_routing_to_scene_data(
     data: Dict[str, Any],
     audio_cfg: Dict[str, Any],
     single_track: bool = False,
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     """
     Pas `mixers` aan op een IN-MEMORY kopie van een scene-collectie dictionary.
 
+    Legacy model (zonder `routing` in audio_cfg) — exact zoals altijd:
     - Microfoon: top-level AuxAudioDevice1..4 en bronnen in `sources` met id in MIC_SOURCE_IDS.
     - Systeemgeluid (desktop): top-level DesktopAudioDevice1 en 2 en bronnen met id in DESKTOP_SOURCE_IDS.
     - Scene/group containers en andere bronnen (game capture, browser, media, beeld) laten we
       ongemoeid zodat hun originele structuur en trackmixen behouden blijven.
     - `single_track=True` (bijv. voor FLV dat maar 1 audiospoor kan opnemen): routeer zowel
       microfoon als systeemgeluid naar mix 1 (spoor 1).
+
+    Routing-model (met `routing` in audio_cfg) — de audio-extra:
+    - Instelbare spoor-maskers per bron-soort (game/mic/discord), incl. spoor 4 "Alles".
+    - Optionele filterketens (gain/compressor/limiter) op elke audio-bron in de kopie.
+    - Application Audio Capture bronnen voor Discord (en optioneel je spel) worden toegevoegd
+      aan de kopie + doel-scène, met zichtbaar scene-item.
     """
     cfg = build_audio_settings(base=audio_cfg)
+    if cfg.get("routing") is not None:
+        return _apply_routing_with_extras(data, cfg, single_track=single_track)
+
     if single_track:
         mic_mixers = 1
         desktop_mixers = 1
@@ -288,11 +727,12 @@ def apply_audio_routing_to_scene_data(
         mic_mixers = cfg["mic_mixers"]
         desktop_mixers = cfg["desktop_mixers"]
 
-    stats = {
+    stats: Dict[str, Any] = {
         "mic_sources": 0,
         "desktop_sources": 0,
         "mic_mixers": mic_mixers,
         "desktop_mixers": desktop_mixers,
+        "model": "legacy",
     }
 
     for key in MIC_GLOBAL_KEYS:
@@ -358,12 +798,89 @@ def get_default_audio_devices() -> Dict[str, str]:
 def generate_audio_routing_guide(
     track_names: Optional[List[str]] = None,
     include_mix: bool = True,
+    prefs: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Instructie-tekst die exact beschrijft wat de tool zet en hoe je het in OBS controleert."""
-    names = clean_track_names(track_names)
-    cfg = build_audio_settings(
-        base={"track_names": names, "include_mix": include_mix}
-    )
+    """Instructie-tekst die exact beschrijft wat de tool zet en hoe je het in OBS controleert.
+
+    Als `prefs` (volledige geladen audio-voorkeuren) een `routing`-dict bevat, toont de guide
+    het uitgebreide 4-sporen model met filters en Application Audio Capture.
+    """
+    if isinstance(prefs, dict):
+        cfg = build_audio_settings(base=prefs)
+    else:
+        cfg = build_audio_settings(
+            base={"track_names": clean_track_names(track_names), "include_mix": include_mix}
+        )
+    names = cfg["track_names"]
+    routing = cfg.get("routing")
+
+    if routing is not None:
+        app_capture = cfg.get("app_capture") or normalize_app_capture({})
+        lines = [
+            "=" * 64,
+            "AUDIO-ROUTING (UITGEBREID MODEL) IN HET PROFIEL '4K OPTIMIZER'",
+            "=" * 64,
+            "",
+            "Deze routing wordt automatisch gezet in:",
+            "  - basic.ini van het aparte profiel '4K Optimizer' ([Audio] en [AdvOut] RecTracks,",
+            "    Track1Name..Track6Name). Er wordt NOOIT een record.ini aangemaakt.",
+            "  - bron-mixers, filterketens en App-capture bronnen in de kopie van je",
+            "    scene-collectie ('4K Optimizer.json').",
+            "Je originele profiel en originele scene-collectie blijven ongemoeid!",
+            "",
+            f"Opgenomen sporen (RecTracks = {cfg['rec_tracks']}, bitmask):",
+        ]
+        kind_labels = {"game": "Gamegeluid", "mic": "Microfoon", "discord": "Discord"}
+        for track_no in range(1, cfg["num_tracks"] + 1):
+            label = names[track_no - 1] if track_no - 1 < len(names) else f"Spoor {track_no}"
+            kinds_on = [k for k in AUDIO_SOURCE_KINDS if track_no in routing[k]]
+            src_txt = ", ".join(kind_labels[k] for k in kinds_on) or "(geen bron)"
+            lines.append(f"  Spoor {track_no} ('{label}'): {src_txt}")
+        lines.extend([
+            "",
+            "Masks: "
+            + ", ".join(
+                f"{kind_labels[k]}={tracks_to_mask(routing[k])}" for k in AUDIO_SOURCE_KINDS
+            ),
+        ])
+        if cfg.get("filters") and cfg["filters"].get("enabled") and cfg["filters"].get("preset") != "uit":
+            lines.append(
+                f"Filterketens (preset '{cfg['filters']['preset']}'): gain -> compressor -> limiter "
+                f"op game, microfoon en Discord-bronnen in de scene-kopie."
+            )
+        else:
+            lines.append("Filterketens: UIT (geen gain/compressor/limiter toegepast).")
+        if app_capture.get("discord_enabled"):
+            lines.append(
+                f"Application Audio Capture: Discord -> '{DISCORD_SOURCE_NAME}' "
+                f"(proces '{app_capture['discord_process']}', match op exe)."
+            )
+        if app_capture.get("game_process"):
+            lines.append(
+                f"Application Audio Capture: spel -> '{GAME_SOURCE_NAME}' "
+                f"(proces '{app_capture['game_process']}', match op exe)."
+            )
+        else:
+            lines.append(
+                "Geen spelproces opgegeven: bureaubladgeluid fungeert als game-bron "
+                "(let op: Discord klinkt dan ook mee via je speakers in spoor 1)."
+            )
+        lines.extend([
+            "",
+            "Discord-tip: zet in Discord -> Instellingen -> Spraak & video de automatische",
+            "gain, ruisonderdrukking en echo-onderdrukking UIT, anders vecht Discord tegen",
+            "deze filterketen.",
+            "",
+            "Controle in OBS na het opnieuw opstarten (OBS was gesloten bij het schrijven):",
+            "  1. Open OBS: profiel '4K Optimizer' en scene-collectie '4K Optimizer' staan actief.",
+            "  2. Bewerken > Geavanceerde audio-eigenschappen: controleer per bron de sporen 1-4.",
+            "  3. Klik met de rechtermuisknop op een bron > Filters: je ziet Gain/Compressor/",
+            "     Limiter 'OBS4KOptimizer' (als filters aan stonden).",
+            "  4. Testopname van 15 seconden en schakel in VLC via Audio -> Audiotrack tussen",
+            "     de sporen. Remux naar MP4 via Bestand > Opnames herverpakken voor editors.",
+            "=" * 64,
+        ])
+        return "\n".join(lines)
 
     lines = [
         "=" * 64,
@@ -380,7 +897,7 @@ def generate_audio_routing_guide(
         f"  Spoor 1 ('{names[0]}'): microfoon          (mic-bronnen mixers={cfg['mic_mixers']})",
         f"  Spoor 2 ('{names[1]}'): systeemgeluid      (desktop-bronnen mixers={cfg['desktop_mixers']})",
     ]
-    if include_mix:
+    if cfg["include_mix"]:
         lines.append(
             f"  Spoor 3 ('{names[2]}'): mix van beide    (beide bronnen hebben bit 4 aan: "
             "mic 5 = 1+4, desktop 6 = 2+4)"
@@ -428,6 +945,26 @@ def validate_audio_tracks(settings: Dict[str, Any]) -> Tuple[bool, List[str]]:
         errors.append("track_names moet minimaal 3 spoor-namen bevatten")
     elif not all(isinstance(n, str) and n.strip() for n in track_names[:3]):
         errors.append("De eerste 3 track-namen moeten niet-lege tekststrings zijn")
+    elif len(track_names) > 4:
+        errors.append("track_names mag maximaal 4 namen bevatten (sporen 1..4)")
+
+    routing_raw = settings.get("routing")
+    if isinstance(routing_raw, dict) and routing_raw:
+        # Uitgebreid model: rec_tracks en num_tracks moeten kloppen met de routing-maskers.
+        routing = normalize_routing(routing_raw)
+        expected_rec = 0
+        used: List[int] = []
+        for kind in AUDIO_SOURCE_KINDS:
+            expected_rec |= tracks_to_mask(routing[kind])
+            used.extend(routing[kind])
+        expected_num = max(used) if used else 1
+        rec_tracks = settings.get("rec_tracks", expected_rec)
+        if rec_tracks != expected_rec:
+            errors.append(f"Ongeldige RecTracks bitmask: {rec_tracks} (verwacht {expected_rec} uit routing)")
+        num_tracks = settings.get("num_tracks", expected_num)
+        if num_tracks != expected_num:
+            errors.append(f"num_tracks ({num_tracks}) komt niet overeen met de routing (verwacht {expected_num})")
+        return len(errors) == 0, errors
 
     include_mix = settings.get("include_mix", True)
     expected_num = 3 if include_mix else 2

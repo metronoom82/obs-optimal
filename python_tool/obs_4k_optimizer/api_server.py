@@ -211,7 +211,20 @@ def api_get_audio() -> Dict[str, Any]:
     prefs = audio_setup.load_audio_preferences()
     return {
         "include_mix": bool(prefs["include_mix"]),
-        "track_names": list(prefs["track_names"])[:3],
+        "track_names": list(prefs["track_names"]),
+        "routing": prefs.get("routing"),
+        "filters": prefs.get("filters"),
+        "app_capture": prefs.get("app_capture"),
+        # Voor de UI: presets en slider-bereiken rechtstreeks uit de backend-constanten.
+        "filter_presets": audio_setup.FILTER_PRESET_VALUES,
+        "filter_ranges": {
+            field: {
+                "min": lo,
+                "max": hi,
+                "step": 1.0 if field in ("attack_ms", "release_ms") else 0.5,
+            }
+            for field, (lo, hi) in audio_setup.FILTER_FIELD_RANGES.items()
+        },
     }
 
 
@@ -229,13 +242,13 @@ def api_post_audio(payload: Dict[str, Any] = Body(default_factory=dict)) -> Dict
         else:
             raise HTTPException(status_code=400, detail="include_mix moet een boolean zijn.")
 
-    track_names = list(current["track_names"])[:3]
+    track_names = list(current["track_names"])
     if "track_names" in payload and payload["track_names"] is not None:
         raw_names = payload["track_names"]
-        if not isinstance(raw_names, list) or len(raw_names) != 3:
+        if not isinstance(raw_names, list) or len(raw_names) not in (3, 4):
             raise HTTPException(
                 status_code=400,
-                detail="track_names moet exact 3 namen bevatten (Microfoon, Systeemgeluid, Mix).",
+                detail="track_names moet 3 of 4 namen bevatten (bijv. Game, Microfoon, Mic + Discord, Alles).",
             )
         cleaned: List[str] = []
         for item in raw_names:
@@ -247,16 +260,96 @@ def api_post_audio(payload: Dict[str, Any] = Body(default_factory=dict)) -> Dict
             cleaned.append(" ".join(item.strip().split()))
         track_names = cleaned
 
+    # --- Audio-extra: instelbare spoor-routing, filterketens en Application Audio Capture ---
+    routing = current["routing"]
+    if "routing" in payload:
+        raw_routing = payload["routing"]
+        if raw_routing is None:
+            routing = None
+        elif isinstance(raw_routing, dict):
+            unknown = set(raw_routing.keys()) - set(audio_setup.AUDIO_SOURCE_KINDS)
+            if unknown:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Onbekende routing-sleutel(s): {', '.join(sorted(unknown))} (toegestaan: mic, game, discord).",
+                )
+            for kind, value in raw_routing.items():
+                if not isinstance(value, list) or any(
+                    not isinstance(t, int) or isinstance(t, bool) or not (1 <= t <= 4)
+                    for t in value
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"routing.{kind} moet een lijst zijn met spoor-integers 1..4.",
+                    )
+            # Gedeeltelijke update: ontbrekende soorten behouden hun huidige waarde (anders standaard).
+            merged_routing: Dict[str, Any] = dict(audio_setup.DEFAULT_ROUTING)
+            if isinstance(routing, dict):
+                merged_routing.update(routing)
+            merged_routing.update(raw_routing)
+            routing = merged_routing
+        else:
+            raise HTTPException(status_code=400, detail="routing moet een object zijn of null.")
+
+    filter_cfg = current["filters"]
+    if "filters" in payload:
+        raw_filters = payload["filters"]
+        if raw_filters is None:
+            filter_cfg = None
+        elif isinstance(raw_filters, dict):
+            if "enabled" in raw_filters and not isinstance(raw_filters["enabled"], bool):
+                raise HTTPException(status_code=400, detail="filters.enabled moet een boolean zijn.")
+            if "preset" in raw_filters and str(raw_filters["preset"]) not in audio_setup.FILTER_PRESETS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"filters.preset moet een van zijn: {', '.join(audio_setup.FILTER_PRESETS)}.",
+                )
+            if "sources" in raw_filters and not isinstance(raw_filters["sources"], dict):
+                raise HTTPException(status_code=400, detail="filters.sources moet een object zijn.")
+            filter_cfg = raw_filters
+        else:
+            raise HTTPException(status_code=400, detail="filters moet een object zijn of null.")
+
+    app_capture = current["app_capture"]
+    if "app_capture" in payload:
+        raw_app = payload["app_capture"]
+        if raw_app is None:
+            app_capture = None
+        elif isinstance(raw_app, dict):
+            for key in ("discord_enabled", "discord_process", "game_process"):
+                if key in raw_app and not isinstance(raw_app[key], (bool, str)):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"app_capture.{key} moet een boolean of tekst zijn.",
+                    )
+            app_capture = raw_app
+        else:
+            raise HTTPException(status_code=400, detail="app_capture moet een object zijn of null.")
+
     try:
-        saved = audio_setup.save_audio_preferences({
+        updates: Dict[str, Any] = {
             "include_mix": include_mix,
             "track_names": track_names,
-        })
+        }
+        if "routing" in payload:
+            updates["routing"] = routing
+        if "filters" in payload:
+            updates["filters"] = filter_cfg
+        if "app_capture" in payload:
+            updates["app_capture"] = app_capture
+        saved = audio_setup.save_audio_preferences(updates)
         return {
             "success": bool(saved.get("saved", True)),
             "include_mix": saved["include_mix"],
             "track_names": saved["track_names"],
+            "routing": saved.get("routing"),
+            "filters": saved.get("filters"),
+            "app_capture": saved.get("app_capture"),
+            "rec_tracks": saved.get("rec_tracks"),
+            "num_tracks": saved.get("num_tracks"),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Audio-voorkeuren opslaan mislukt: {e}")
 

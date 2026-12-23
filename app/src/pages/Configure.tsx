@@ -49,6 +49,9 @@ export default function Configure() {
       setAudioPrefs({
         include_mix: synced.audio.include_mix,
         track_names: synced.audio.track_names,
+        routing: synced.audio.routing ?? null,
+        filters: synced.audio.filters ?? null,
+        app_capture: synced.audio.app_capture ?? null,
       });
 
       const resp = await fetch('/api/apply', {

@@ -366,6 +366,68 @@ DESKTOP_SOURCE_IDS = {
 DESKTOP_GLOBAL_KEYS = ("DesktopAudioDevice1", "DesktopAudioDevice2")
 MIC_GLOBAL_KEYS = ("AuxAudioDevice1", "AuxAudioDevice2", "AuxAudioDevice3", "AuxAudioDevice4")
 
+# === Audio-extra: instelbare spoor-routing + filterketens + Application Audio Capture ===
+# (alle schema's geverifieerd in obs-studio broncode: libobs/obs.c, plugins/obs-filters/*,
+#  plugins/win-wasapi/win-wasapi.cpp, libobs/util/windows/window-helpers.c)
+AUDIO_SOURCE_KINDS = ("mic", "game", "discord")
+ROUTING_TRACK_MIN = 1
+ROUTING_TRACK_MAX = 4
+DEFAULT_TRACK_NAMES_4 = ["Game", "Microfoon", "Mic + Discord", "Alles"]
+
+# Standaard-routing zoals afgesproken: spoor 1 = game, 2 = mic, 3 = mic+Discord, 4 = alles.
+DEFAULT_ROUTING: Dict[str, List[int]] = {
+    "game": [1, 4],
+    "mic": [2, 3, 4],
+    "discord": [3, 4],
+}
+
+# Eigen bronnen die wij toevoegen aan de scene-collectie-KOPIE (nooit aan je origineel).
+DISCORD_SOURCE_NAME = "Discord (OBS4KOptimizer)"
+GAME_SOURCE_NAME = "Spel (OBS4KOptimizer)"
+FILTER_NAME_SUFFIX = " (OBS4KOptimizer)"
+# Vaste, geldige UUID's (36 tekens, 8-4-4-4-12 hex) zodat scene-items hun bron terugvinden.
+DISCORD_SOURCE_UUID = "0b5e4d15-0000-4000-8000-0b5e4d15c001"
+GAME_SOURCE_UUID = "0b5e4d15-0000-4000-8000-0b5e4d15c002"
+
+# Application Audio Capture (BETA): bron-id en instellingen (win-wasapi.cpp + window-helpers.h).
+# `window` heeft formaat "titel:klasse:exe" (lege delen toegestaan: strlist_split(include_empty=true)),
+# `priority` 2 = WINDOW_PRIORITY_EXE -> matcht uitsluitend op het executable-naam.
+APP_CAPTURE_SOURCE_ID = "wasapi_process_output_capture"
+APP_CAPTURE_PRIORITY_EXE = 2
+
+# Filterketens (plugins/obs-filters: gain_filter settings-key "db", compressor "ratio"/"threshold"/
+# "attack_time"/"release_time"/"output_gain"/"sidechain_source", limiter "threshold"/"release_time").
+FILTER_PRESETS = ("uit", "standaard", "zacht", "strak")
+DEFAULT_FILTER_PRESET = "standaard"
+FILTER_FIELDS = ("gain_db", "ratio", "threshold_db", "attack_ms", "release_ms", "makeup_db", "limiter_db")
+FILTER_FIELD_RANGES: Dict[str, Tuple[float, float]] = {
+    "gain_db": (-30.0, 30.0),
+    "ratio": (1.0, 32.0),
+    "threshold_db": (-60.0, 0.0),
+    "attack_ms": (1.0, 500.0),
+    "release_ms": (1.0, 1000.0),
+    "makeup_db": (-32.0, 32.0),
+    "limiter_db": (-60.0, 0.0),
+}
+
+FILTER_PRESET_VALUES: Dict[str, Dict[str, Dict[str, float]]] = {
+    "standaard": {
+        "mic": {"gain_db": 3.0, "ratio": 4.0, "threshold_db": -18.0, "attack_ms": 10, "release_ms": 200, "makeup_db": 3.0, "limiter_db": -1.0},
+        "game": {"gain_db": -10.0, "ratio": 2.0, "threshold_db": -16.0, "attack_ms": 20, "release_ms": 300, "makeup_db": 0.0, "limiter_db": -1.0},
+        "discord": {"gain_db": -6.0, "ratio": 3.0, "threshold_db": -18.0, "attack_ms": 15, "release_ms": 250, "makeup_db": 2.0, "limiter_db": -1.0},
+    },
+    "zacht": {
+        "mic": {"gain_db": 2.0, "ratio": 2.5, "threshold_db": -16.0, "attack_ms": 15, "release_ms": 250, "makeup_db": 2.0, "limiter_db": -1.0},
+        "game": {"gain_db": -8.0, "ratio": 1.8, "threshold_db": -14.0, "attack_ms": 25, "release_ms": 350, "makeup_db": 0.0, "limiter_db": -1.0},
+        "discord": {"gain_db": -4.0, "ratio": 2.0, "threshold_db": -16.0, "attack_ms": 20, "release_ms": 300, "makeup_db": 1.0, "limiter_db": -1.0},
+    },
+    "strak": {
+        "mic": {"gain_db": 4.0, "ratio": 6.0, "threshold_db": -20.0, "attack_ms": 6, "release_ms": 120, "makeup_db": 4.0, "limiter_db": -1.0},
+        "game": {"gain_db": -12.0, "ratio": 3.0, "threshold_db": -18.0, "attack_ms": 15, "release_ms": 250, "makeup_db": 0.0, "limiter_db": -1.0},
+        "discord": {"gain_db": -8.0, "ratio": 4.0, "threshold_db": -20.0, "attack_ms": 10, "release_ms": 180, "makeup_db": 3.0, "limiter_db": -1.0},
+    },
+}
+
 # === WebSocket-instellingen ===
 OBS_WEBSOCKET_DEFAULT_HOST = "localhost"
 OBS_WEBSOCKET_DEFAULT_PORT = 4455

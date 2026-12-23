@@ -1018,23 +1018,32 @@ def run_playwright_suite(
             # Klik naar Audio Setup via sidebar (echte SPA navigatie behoudt React context + sessionStorage)
             nav_loc.get_by_role("button", name="Audio Setup").first.click()
             page.wait_for_url("**/audio", timeout=30000)
+            # Uitgebreid 4-sporen model: 4 naamvelden (aria-label 'Naam spoor N') + routing-matrix.
+            game_val = "Game BrowserTest 4K"
             mic_val = "Mic BrowserTest 4K"
-            desk_val = "Desktop BrowserTest 4K"
-            mix_val = "Mix BrowserTest 4K"
+            disc_val = "DiscordMix BrowserTest 4K"
+            all_val = "Alles BrowserTest 4K"
             page.wait_for_function(
                 """() => Array.from(document.querySelectorAll('button')).some(b => b.innerText.includes('Audio voorkeuren opslaan') && !b.disabled)""",
                 timeout=60000,
             )
-            page.get_by_placeholder("Microfoon", exact=True).fill(mic_val)
-            page.get_by_placeholder("Systeemgeluid", exact=True).fill(desk_val)
-            page.get_by_placeholder("Mix", exact=True).fill(mix_val)
+            page.get_by_label("Naam spoor 1", exact=True).fill(game_val)
+            page.get_by_label("Naam spoor 2", exact=True).fill(mic_val)
+            page.get_by_label("Naam spoor 3", exact=True).fill(disc_val)
+            page.get_by_label("Naam spoor 4", exact=True).fill(all_val)
 
             with page.expect_response(lambda r: r.url.endswith("/api/audio") and r.request.method == "POST", timeout=60000) as r_audio:
                 page.locator("button", has_text="Audio voorkeuren opslaan").first.click()
             ra_json = r_audio.value.json()
-            audio_saved_ok = r_audio.value.status == 200 and ra_json.get("success") is True and ra_json.get("track_names") == [mic_val, desk_val, mix_val]
+            audio_saved_ok = (
+                r_audio.value.status == 200
+                and ra_json.get("success") is True
+                and ra_json.get("track_names") == [game_val, mic_val, disc_val, all_val]
+                and isinstance(ra_json.get("routing"), dict)
+                and ra_json.get("rec_tracks") == 15
+            )
             page.screenshot(path=str(shots_dir / "03_audio_setup.png"), full_page=True)
-            record(cat, "Audio Setup: labels ingevuld in browser en opgeslagen via POST /api/audio van de .exe",
+            record(cat, "Audio Setup: 4 spoor-namen + instelbare routing opgeslagen via POST /api/audio van de .exe (RecTracks=15)",
                    audio_saved_ok, f"Antwoord={ra_json}")
 
             # Navigeer via sidebar naar Configuratie -> settings moeten behouden blijven (sessionStorage/context)
@@ -1055,14 +1064,29 @@ def run_playwright_suite(
             track1_written = parse_ini_value(btxt, "AdvOut", "Track1Name")
             track2_written = parse_ini_value(btxt, "AdvOut", "Track2Name")
             track3_written = parse_ini_value(btxt, "AdvOut", "Track3Name")
+            track4_written = parse_ini_value(btxt, "AdvOut", "Track4Name")
+            rectracks_written = str(parse_ini_value(btxt, "AdvOut", "RecTracks") or "")
             orig_still_ok = all((obs_dir / rel).read_bytes() == content for rel, content in orig_bytes_map.items() if rel != "global.ini")
             rec_file_ok = (target_pdir / "recordEncoder.json").is_file() and not (target_pdir / "record.ini").exists()
 
-            record(cat, "Klik 'Back-up maken & Configuratie toepassen' -> success=True en Audio Setup labels staan in Track1..3Name van 4K Optimizer/basic.ini!",
-                   apply_is_enabled and apply_json.get("success") is True and track1_written == mic_val and track2_written == desk_val and track3_written == mix_val and orig_still_ok and rec_file_ok,
+            # Scène-kopie: Discord App-capture bron + onze filterketen aanwezig?
+            scene_txt = target_scene.read_bytes().decode("utf-8-sig") if target_scene.is_file() else ""
+            scene_discord_ok = "Discord (OBS4KOptimizer)" in scene_txt and "wasapi_process_output_capture" in scene_txt
+            scene_filter_ok = "Gain (OBS4KOptimizer)" in scene_txt and "Limiter (OBS4KOptimizer)" in scene_txt
+
+            record(cat, "Klik 'Back-up maken & Configuratie toepassen' -> success=True; Track1..4Name + RecTracks=15 in basic.ini; Discord App-capture bron + filterketen in de scène-kopie!",
+                   apply_is_enabled and apply_json.get("success") is True
+                   and track1_written == game_val and track2_written == mic_val
+                   and track3_written == disc_val and track4_written == all_val
+                   and rectracks_written == "15"
+                   and scene_discord_ok and scene_filter_ok
+                   and orig_still_ok and rec_file_ok,
                    {
                        "apply_success": apply_json.get("success"),
-                       "Track1Name": track1_written, "Track2Name": track2_written, "Track3Name": track3_written,
+                       "Track1Name": track1_written, "Track2Name": track2_written,
+                       "Track3Name": track3_written, "Track4Name": track4_written,
+                       "RecTracks": rectracks_written,
+                       "scene_discord_source": scene_discord_ok, "scene_filters": scene_filter_ok,
                        "orig_files_intact": orig_still_ok, "recordEncoder_json_ok": rec_file_ok,
                    })
 
