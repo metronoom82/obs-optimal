@@ -1,0 +1,28 @@
+INFO:     Started server process [9232]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8090 (Press CTRL+C to quit)
+
+==================================================================
+                      OBS 4K Optimizer v1.0.0                     
+          Automatische 4K-opname profielen voor OBS Studio        
+==================================================================
+
+[i] Webdashboard starten op http://127.0.0.1:8090
+[i] Dashboard openen (Edge-venster of browser): http://127.0.0.1:8090
+[i] Laat dit venster open zolang je het dashboard gebruikt. Stoppen kan met Ctrl+C of dit venster sluiten.
+[i] Deze tool sluit OBS Studio nooit zelf af en herstart OBS nooit.
+INFO:     127.0.0.1:56923 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56927 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56928 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56929 - "GET /scan HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56930 - "GET /optimize HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56931 - "GET /configure HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56932 - "GET /audio HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56933 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56934 - "GET /assets/index-6LdxJ1ee.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56935 - "GET /api/dit-endpoint-bestaat-niet HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:56924 - "GET /api/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62386 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62386 - "GET /assets/index-6LdxJ1ee.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64878 - "GET /assets/index-D9-onsrP.css HTTP/1.1" 200 OK

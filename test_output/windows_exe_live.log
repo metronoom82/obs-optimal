@@ -1,0 +1,68 @@
+[PASS] (Binary) OBS4KOptimizer.exe bestaat op dist -> D:\a\obs-optimal\obs-optimal\dist\OBS4KOptimizer.exe
+[PASS] (Binary) Echte Windows PE executable (MZ + PE\0\0) voor x86-64 (AMD64), niet ELF -> {"mz": true, "pe": true, "machine_hex": "0x8664", "size_mb": 21.71, "sha256": "93e22ce2a9f52498c73755d33359b140640a7d7926f5f2dd93ef1aa711d05e7d"}
+[PASS] (Binary) Standalone kopie staat ALLEEN in een lege map (geen app/dist of Python naast de exe) -> ["OBS4KOptimizer.exe"]
+[PASS] (CLI) --version geeft versie 1.0.0 -> exit=0, duur=1.36s, sample='OBS4KOptimizer.exe 1.0.0\r\n\n'
+[PASS] (CLI) --help toont alle vlaggen -> exit=0, duur=1.13s, sample='usage: OBS4KOptimizer.exe [-h] [--version] [--auto] [--scan] [--yes]\r\n                          [--profile {ultra,high,medium,low,igpu,software}]\r\n                          [--reset] [--audio-guide] [--serve] [--host HOST]\r\n                          [--port PO'
+[PASS] (CLI) --audio-guide toont Nederlandse audio-uitleg zonder crash op Windows console-encoding -> exit=0, duur=1.12s, sample='\r\n==================================================================\r\n                      OBS 4K Optimizer v1.0.0                     \r\n          Automatische 4K-opname profielen voor OBS Studio        \r\n======================================================'
+[PASS] (CLI) --port 99999 (ongeldig poortnummer) geeft nette NL melding zonder Traceback -> exit=2, melding='[X] Ongeldige poortnummer: 99999. Kies een poort tussen 1 en 65535.\r\n\n'
+[PASS] (CLI) --port 0 (ongeldig poortnummer) geeft nette NL melding zonder Traceback -> exit=2, melding='[X] Ongeldige poortnummer: 0. Kies een poort tussen 1 en 65535.\r\n\n'
+[PASS] (CLI) Onbekende vlag geeft nette argparse fout (exit!=0, geen Traceback) -> exit=2
+[02:06:35] Server 'dubbelklik_8090' luistert op http://127.0.0.1:8090 (klaar na max 3s).
+[PASS] (Dubbelklik (0 args -> 8090)) /api/status antwoordt op http://127.0.0.1:8090/api/status met juiste naam en obs_running=False -> {"name": "OBS 4K Optimizer", "version": "1.0.0", "obs_running": false, "obs_config_dir": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\obs4k_live_win_test_lbnl18zy\\appdata\\obs-studio", "obs_config_found": true, "backups_count": 0, "target_profile": "4K Optimizer"}
+[PASS] (Dubbelklik SPA (in .exe zelf!)) GET / geeft ingebouwd React HTML (SPA-fallback, geen externe map nodig) -> HTTP 200, ctype=text/html; charset=utf-8, len=749
+[PASS] (Dubbelklik SPA (in .exe zelf!)) GET /scan geeft ingebouwd React HTML (SPA-fallback, geen externe map nodig) -> HTTP 200, ctype=text/html; charset=utf-8, len=749
+[PASS] (Dubbelklik SPA (in .exe zelf!)) GET /optimize geeft ingebouwd React HTML (SPA-fallback, geen externe map nodig) -> HTTP 200, ctype=text/html; charset=utf-8, len=749
+[PASS] (Dubbelklik SPA (in .exe zelf!)) GET /configure geeft ingebouwd React HTML (SPA-fallback, geen externe map nodig) -> HTTP 200, ctype=text/html; charset=utf-8, len=749
+[PASS] (Dubbelklik SPA (in .exe zelf!)) GET /audio geeft ingebouwd React HTML (SPA-fallback, geen externe map nodig) -> HTTP 200, ctype=text/html; charset=utf-8, len=749
+[PASS] (Dubbelklik JS-bundle in .exe) Gebundelde React/JS asset /assets/index-6LdxJ1ee.js zit IN de .exe (>100 KB) -> HTTP 200, bytes=376823
+[PASS] (Dubbelklik API 404) Onbekend /api/... pad geeft 404 JSON (niet index.html!) -> HTTP 404, ctype=application/json
+[PASS] (Dubbelklik venster) Dubbelklik opent het dashboard in een los Edge-app-venster (msedge --app=... :8090) i.p.v. een browsertab -> gevonden msedge pid's met --app-URL: ['2920']
+[PASS] (Dubbelklik opruimen) Poort 8090 komt weer vrij na sluiten van ons eigen testproces
+[02:06:43] Server 'main_api' luistert op http://127.0.0.1:51174 (klaar na max 3s).
+[PASS] (Poortgedrag) 2e instantie op eigen draaiend dashboardpoort hergebruikt de 1e en stopt met exit 0 (geen Traceback) -> 2e exit=0, output='[i] Het dashboard van OBS 4K Optimizer draait al op http://127.0.0.1:51174. Venster wordt geopend indien gewenst.\r\n\n'
+[PASS] (Poortgedrag) Poort bezet door vreemd programma -> exit!=0, Nederlandse poortmelding, geen Traceback -> exit=3, melding="tup complete.\r\nERROR:    [Errno 10048] error while attempting to bind on address ('127.0.0.1', 51188): [winerror 10048] only one usage of each socket address (protocol/network address/port) is normally permitted\r\nINFO:     Waiting for application shutdown.\r\nINFO:     Application shutdown complete.\r\n"
+[PASS] (Live hardware-scan op Windows) GET /api/scan op de .exe geeft echte hardwareinfo (encoders lijst) zonder crash -> {"cpu": "AMD EPYC 7763 64-Core Processor", "gpus": ["Microsoft Hyper-V Video"], "encoders": ["x264"], "scan_duration_s": 1.59}
+[02:06:49] START 1000x LIVE /api/optimize -> /api/apply -> /api/reset keten tegen de .exe (OBS dicht)...
+[02:06:54]   ... 100/1000 volledige apply+reset cycli geslaagd (5.1s)
+[02:07:00]   ... 200/1000 volledige apply+reset cycli geslaagd (10.8s)
+[02:07:07]   ... 300/1000 volledige apply+reset cycli geslaagd (17.2s)
+[02:07:13]   ... 400/1000 volledige apply+reset cycli geslaagd (24.0s)
+[02:07:21]   ... 500/1000 volledige apply+reset cycli geslaagd (31.5s)
+[02:07:29]   ... 600/1000 volledige apply+reset cycli geslaagd (39.8s)
+[02:07:38]   ... 700/1000 volledige apply+reset cycli geslaagd (48.5s)
+[02:07:47]   ... 800/1000 volledige apply+reset cycli geslaagd (57.8s)
+[02:07:57]   ... 900/1000 volledige apply+reset cycli geslaagd (67.6s)
+[02:08:07]   ... 1000/1000 volledige apply+reset cycli geslaagd (77.9s)
+[PASS] (1000x .exe apply/reset) 1000x /api/optimize -> /api/apply -> schijfverify -> /api/reset op de .exe: na elke run byte-identieke originele staat -> 1000/1000 geslaagd; FLV-cycli=100; baseline-resets=100; duur=79.67s
+[PASS] (OBS-draait detectie) Vóór start dummy obs64.exe meldt .exe /api/status obs_running=False -> {"name": "OBS 4K Optimizer", "version": "1.0.0", "obs_running": false, "obs_config_dir": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\obs4k_live_win_test_lbnl18zy\\appdata\\obs-studio", "obs_config_found": true, "backups_count": 0, "target_profile": "4K Optimizer"}
+[PASS] (OBS-draait detectie (echte psutil op Windows procesnaam obs64.exe)) Onze .exe detecteert zelfstandig een draaiend proces genaamd 'obs64.exe' (dummy powershell kopie, GEEN OBS Studio) -> obs_running=True via /api/status in 0.00s; pid=7196; last_status={'name': 'OBS 4K Optimizer', 'version': '1.0.0', 'obs_running': True, 'obs_config_dir': 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\obs4k_live_win_test_lbnl18zy\\appdata\\obs-studio', 'obs_config_found': True, 'backups_count': 0, 'target_profile': '4K Optimizer'}
+[02:08:09] START 1000x /api/apply + 1000x /api/reset terwijl dummy obs64.exe DRAAIT (moeten ALLEMAAL geweigerd worden)...
+[02:08:13]   ... 250/1000 geweigerde applies + 250/1000 geweigerde resets terwijl OBS-nnaam draait
+[02:08:17]   ... 500/1000 geweigerde applies + 500/1000 geweigerde resets terwijl OBS-nnaam draait
+[02:08:21]   ... 750/1000 geweigerde applies + 750/1000 geweigerde resets terwijl OBS-nnaam draait
+[02:08:25]   ... 1000/1000 geweigerde applies + 1000/1000 geweigerde resets terwijl OBS-nnaam draait
+[PASS] (1000x OBS-draait API-blokkade) Tegen de live .exe terwijl obs64.exe draait: 1000x /api/apply + 1000x /api/reset geweigerd (HTTP 200, success=False, NL melding), 0 bytes veranderd -> apply_geweigerd=1000/1000, reset_geweigerd=1000/1000, schijf_ongewijzigd=True
+[PASS] (CLI blokkade bij OBS draait) CLI `.exe --auto --yes` weigert bij obs_running=True (exit!=0, Nederlandse OBS melding, geen Traceback) -> exit=1, duur=3.0s, tail=' 3: Configuratie toepassen               \r\n============================================================\r\n\r\n[X] OBS Studio is op dit moment actief. Sluit OBS Studio eerst volledig af en voer deze actie daarna opnieuw uit. Er is niets gewijzigd of verwijderd.\r\n\n'
+[PASS] (CLI blokkade bij OBS draait) CLI `.exe --reset` weigert bij obs_running=True (exit!=0, Nederlandse OBS melding, geen Traceback) -> exit=1, duur=1.1s, tail='lappdata\\OBS4KOptimizer\\backups. Je hoeft niets terug te zetten; je originele profielen zijn ongewijzigd.\r\n[X] OBS Studio is op dit moment actief. Sluit OBS Studio eerst volledig af en voer deze actie daarna opnieuw uit. Er is niets gewijzigd of verwijderd.\r\n\n'
+[PASS] (OBS-draait detectie dynamisch) Direct nadat het eigen dummy-obs64.exe proces stopt, meldt de draaiende .exe weer obs_running=False (zonder tool herstart) -> obs_running False hersteld=True in 0.00s
+[PASS] (1000x Audio Setup API) 1000x POST /api/audio naar de .exe met wisselende labels & mix-keuze -> 1000x opgeslagen & exact teruggelezen -> 1000/1000 geslaagd in 6.35s
+[PASS] (1000x status endpoint) 1000x GET /api/status tegen de live .exe (obs_running=False gedurende alle 1000 polls) -> 1000/1000 geslaagd in 4.83s
+[02:08:41] Start Playwright Chromium E2E test tegen het Nederlandse dashboard van de .exe...
+[PASS] (Browser E2E (Playwright + .exe)) Dashboard geladen vanuit de .exe en <html lang='nl'> aanwezig -> lang=nl, url=http://127.0.0.1:51174/
+[PASS] (Browser E2E (Playwright + .exe)) Navigatieknop 'Dashboard' zichtbaar in dashboard -> count=1
+[PASS] (Browser E2E (Playwright + .exe)) Navigatieknop 'Systeemscan' zichtbaar in dashboard -> count=1
+[PASS] (Browser E2E (Playwright + .exe)) Navigatieknop 'Optimalisatie' zichtbaar in dashboard -> count=1
+[PASS] (Browser E2E (Playwright + .exe)) Navigatieknop 'Configuratie' zichtbaar in dashboard -> count=1
+[PASS] (Browser E2E (Playwright + .exe)) Navigatieknop 'Audio Setup' zichtbaar in dashboard -> count=1
+[PASS] (Browser E2E (Playwright + .exe)) Browser navigeerde naar /scan en kreeg echte scan-response (HTTP 200) van de .exe -> HTTP 200
+[PASS] (Browser E2E (Playwright + .exe)) Systeemscan in browser voltooid (echte /api/scan van de .exe via klik/nav) -> Naar Optimalisatie knop is enabled (2.1s)
+[PASS] (Browser E2E (Playwright + .exe)) Optimalisatie pagina berekende instellingen via de .exe API -> http://127.0.0.1:51174/optimize
+[PASS] (Browser E2E (Playwright + .exe)) Audio Setup: 4 spoor-namen + instelbare routing opgeslagen via POST /api/audio van de .exe (RecTracks=15) -> Antwoord={'success': True, 'include_mix': True, 'track_names': ['Game BrowserTest 4K', 'Mic BrowserTest 4K', 'DiscordMix BrowserTest 4K', 'Alles BrowserTest 4K'], 'routing': {'mic': [2, 3, 4], 'game': [1, 4], 'discord': [3, 4]}, 'filters': {'enabled': True, 'preset': 'standaard', 'sources': {'mic': {'gain_db': 3.0, 'ratio': 4.0, 'threshold_db': -18.0, 'attack_ms': 10.0, 'release_ms': 200.0, 'makeup_db': 3.0, 'limiter_db': -1.0}, 'game': {'gain_db': -6.0, 'ratio': 2.0, 'threshold_db': -16.0, 'attack_ms': 20.0, 'release_ms': 300.0, 'makeup_db': 0.0, 'limiter_db': -1.0}, 'discord': {'gain_db': -6...
+[PASS] (Browser E2E (Playwright + .exe)) Klik 'Back-up maken & Configuratie toepassen' -> success=True; Track1..4Name + RecTracks=15 in basic.ini; Discord App-capture bron + filterketen in de scène-kopie! -> {"apply_success": true, "Track1Name": "Game BrowserTest 4K", "Track2Name": "Mic BrowserTest 4K", "Track3Name": "DiscordMix BrowserTest 4K", "Track4Name": "Alles BrowserTest 4K", "RecTracks": "15", "scene_discord_source": true, "scene_filters": true, "orig_files_intact": true, "recordEncoder_json_ok": true}
+[PASS] (Browser E2E (Playwright + .exe)) Klik 'Terug naar originele staat' na 2 applies in browser -> 1 klik brengt ALLES byte-identiek terug naar origineel! -> {"reset_success": true, "sha256_identiek_aan_begin": true, "4K_map_en_scene_weg": true}
+[PASS] (Browser E2E (Playwright + .exe)) Zolang dummy obs64.exe draait toont de .exe UI badge 'OBS draait — sluit OBS voor Apply' en is de hoofd-Apply-knop disabled ('Sluit OBS eerst af om toe te passen') zonder effect bij klik -> api_obs_running=True, badge=True, hoofdknop_disabled=True, knoptekst='Sluit OBS eerst af om toe te passen', klik_zonder_effect=True
+[PASS] (Browser E2E (Playwright + .exe)) Na sluiten van dummy obs64.exe ziet de .exe weer obs_running=False -> {"name": "OBS 4K Optimizer", "version": "1.0.0", "obs_running": false, "obs_config_dir": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\obs4k_live_win_test_lbnl18zy\\appdata\\obs-studio", "obs_config_found": true, "backups_count": 2, "target_profile": "4K Optimizer"}
+[PASS] (Browser E2E (Playwright + .exe)) Browser JavaScript runtime had 0 ongehandelde pageerror-exceptions tijdens de hele gebruikersflow -> {"page_errors_count": 0, "samples": []}
+[PASS] (Stabiliteit serverlog .exe) Logbestand van de 9 lang meedraaiende .exe-server bevat 0 onbehandelde Python tracebacks -> Aantal tracebacks in log: 0
+[02:08:46] Werkmap voor naspeuren tijdens CI-run staat in: C:\Users\RUNNER~1\AppData\Local\Temp\obs4k_live_win_test_lbnl18zy (tijdelijke runner-map)
+[02:08:46] KLAAR: 47/47 groepschecks geslaagd, 0 gefaald. Zie D:\a\obs-optimal\obs-optimal\test_output\windows_exe_test_report.txt
