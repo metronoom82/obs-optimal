@@ -1,0 +1,182 @@
+==========================================================
+ OBS 4K Optimizer - Windows Executable Build (.exe)
+==========================================================
+
+[1/4] Frontend build aanwezig: app\dist\index.html
+[2/4] PyInstaller controleren...
+[3/4] Bouwen van dist\OBS4KOptimizer.exe met PyInstaller (--onefile)...
+87 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.11
+87 INFO: Python: 3.12.10
+106 INFO: Platform: Windows-2025Server-10.0.26100-SP0
+106 INFO: Python environment: C:\hostedtoolcache\windows\Python\3.12.10\x64
+107 INFO: wrote D:\a\obs-optimal\obs-optimal\OBS4KOptimizer.spec
+109 INFO: Removing temporary files and cleaning cache in C:\Users\runneradmin\AppData\Local\pyinstaller
+1506 INFO: Module search paths (PYTHONPATH):
+['D:\\a\\obs-optimal\\obs-optimal',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\python312.zip',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\DLLs',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\win32',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\win32\\lib',
+ 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\pythonwin',
+ 'D:\\a\\obs-optimal\\obs-optimal\\python_tool']
+1707 INFO: Appending 'datas' from .spec
+1708 INFO: checking Analysis
+1708 INFO: Building Analysis because Analysis-00.toc is non existent
+1708 INFO: Looking for Python shared library...
+1708 INFO: Using Python shared library: C:\hostedtoolcache\windows\Python\3.12.10\x64\python312.dll
+1708 INFO: Running Analysis Analysis-00.toc
+1708 INFO: Target bytecode optimization level: 0
+1709 INFO: Initializing module dependency graph...
+1709 INFO: Initializing module graph hook caches...
+1721 INFO: Analyzing modules for base_library.zip ...
+2499 INFO: Processing standard module hook 'hook-encodings.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+3601 INFO: Processing standard module hook 'hook-math.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+3772 INFO: Processing standard module hook 'hook-pickle.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+4801 INFO: Processing standard module hook 'hook-heapq.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+5215 INFO: Caching module dependency graph...
+5245 INFO: Analyzing D:\a\obs-optimal\obs-optimal\python_tool\build_entry.py
+5271 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+5425 INFO: Processing standard module hook 'hook-xml.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+5627 INFO: Processing standard module hook 'hook-_ctypes.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+6063 INFO: Processing standard module hook 'hook-platform.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+6100 INFO: Processing standard module hook 'hook-psutil.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6224 INFO: Processing standard module hook 'hook-pythoncom.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6275 INFO: Processing standard module hook 'hook-pywintypes.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6448 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6448 INFO: SetuptoolsInfo: initializing cached setuptools info...
+6843 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
+6848 INFO: Processing standard module hook 'hook-setuptools.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+6858 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6909 INFO: Processing standard module hook 'hook-sysconfig.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+6913 INFO: Processing pre-safe-import-module hook 'hook-jaraco.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6913 INFO: Setuptools: 'jaraco' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco'!
+6921 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6921 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.more_itertools'!
+7023 INFO: Processing standard module hook 'hook-_osx_support.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+7025 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7440 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7697 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+7699 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7859 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+7859 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.backports'!
+8703 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+8703 INFO: Setuptools: 'wheel' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.wheel'!
+8776 INFO: Processing standard module hook 'hook-webbrowser.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+8778 INFO: Processing standard module hook 'hook-uvicorn.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+9417 INFO: Processing standard module hook 'hook-difflib.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+9667 INFO: Processing standard module hook 'hook-websockets.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+10261 INFO: Processing standard module hook 'hook-anyio.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+10833 INFO: Processing standard module hook 'hook-pydantic.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+11420 INFO: Processing standard module hook 'hook-zoneinfo.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+12309 INFO: Processing standard module hook 'hook-opentelemetry.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+12548 INFO: Analyzing hidden import 'uvicorn.loops.auto'
+12551 INFO: Analyzing hidden import 'uvicorn.protocols.http.auto'
+12551 INFO: Analyzing hidden import 'uvicorn.protocols.websockets.auto'
+12551 INFO: Analyzing hidden import 'uvicorn.lifespan.on'
+12555 INFO: Analyzing hidden import 'uvicorn.lifespan.off'
+12557 INFO: Analyzing hidden import 'win32com.client'
+12557 INFO: Processing pre-safe-import-module hook 'hook-win32com.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\pre_safe_import_module'
+12611 INFO: Processing standard module hook 'hook-win32com.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+12772 INFO: Analyzing hidden import 'wmi'
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\wmi.py:32: SyntaxWarning: invalid escape sequence '\_'
+  `GetObjectText\_` method being called, which usually produces
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\wmi.py:917: SyntaxWarning: invalid escape sequence '\_'
+  """This is the equivalent to the raw-WMI SpawnInstance\_
+12798 INFO: Analyzing hidden import 'uvicorn.__main__'
+12799 INFO: Analyzing hidden import 'uvicorn.workers'
+12802 INFO: Analyzing hidden import 'fastapi.__main__'
+12803 INFO: Analyzing hidden import 'fastapi.middleware.gzip'
+12809 INFO: Analyzing hidden import 'fastapi.middleware.httpsredirect'
+12811 INFO: Analyzing hidden import 'fastapi.middleware.trustedhost'
+12813 INFO: Analyzing hidden import 'fastapi.middleware.wsgi'
+12819 INFO: Analyzing hidden import 'fastapi.templating'
+12823 INFO: Analyzing hidden import 'fastapi.testclient'
+12967 INFO: Processing standard module hook 'hook-certifi.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+13179 INFO: Processing standard module hook 'hook-pygments.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks'
+13929 INFO: Analyzing hidden import 'starlette.authentication'
+13933 INFO: Analyzing hidden import 'starlette.config'
+13937 INFO: Analyzing hidden import 'starlette.endpoints'
+13942 INFO: Analyzing hidden import 'starlette.middleware.authentication'
+13944 INFO: Analyzing hidden import 'starlette.middleware.opentelemetry'
+13948 INFO: Analyzing hidden import 'starlette.schemas'
+13952 INFO: Analyzing hidden import 'websockets.__main__'
+13958 INFO: Analyzing hidden import 'websockets.auth'
+13962 INFO: Analyzing hidden import 'websockets.connection'
+13962 INFO: Analyzing hidden import 'websockets.legacy.client'
+13973 INFO: Analyzing hidden import 'websockets.sync'
+13973 INFO: Analyzing hidden import 'websockets.sync.client'
+14017 INFO: Analyzing hidden import 'websockets.sync.router'
+14034 INFO: Analyzing hidden import 'websockets.trio'
+14034 INFO: Analyzing hidden import 'websockets.trio.client'
+14075 INFO: Analyzing hidden import 'websockets.trio.router'
+14086 INFO: Analyzing hidden import 'pydantic.alias_generators'
+14088 INFO: Analyzing hidden import 'pydantic.class_validators'
+14088 INFO: Analyzing hidden import 'pydantic.datetime_parse'
+14088 INFO: Analyzing hidden import 'pydantic.decorator'
+14088 INFO: Analyzing hidden import 'pydantic.deprecated.decorator'
+14096 INFO: Analyzing hidden import 'pydantic.env_settings'
+14098 INFO: Analyzing hidden import 'pydantic.error_wrappers'
+14098 INFO: Analyzing hidden import 'pydantic.experimental'
+14098 INFO: Analyzing hidden import 'pydantic.experimental.arguments_schema'
+14100 INFO: Analyzing hidden import 'pydantic.experimental.missing_sentinel'
+14100 INFO: Analyzing hidden import 'pydantic.experimental.pipeline'
+14118 INFO: Analyzing hidden import 'pydantic.generics'
+14118 INFO: Analyzing hidden import 'pydantic.json'
+14118 INFO: Analyzing hidden import 'pydantic.mypy'
+14148 INFO: Analyzing hidden import 'pydantic.parse'
+14148 INFO: Analyzing hidden import 'pydantic.schema'
+14150 INFO: Analyzing hidden import 'pydantic.tools'
+14150 INFO: Analyzing hidden import 'pydantic.typing'
+14150 INFO: Analyzing hidden import 'pydantic.utils'
+14150 INFO: Analyzing hidden import 'pydantic.v1._hypothesis_plugin'
+14161 INFO: Analyzing hidden import 'pydantic.v1.generics'
+14168 INFO: Analyzing hidden import 'pydantic.v1.mypy'
+14192 INFO: Analyzing hidden import 'pydantic.validators'
+14192 INFO: Processing module hooks (post-graph stage)...
+14358 WARNING: Hidden import "tzdata" not found!
+16129 INFO: Performing binary vs. data reclassification (15 entries)
+16143 INFO: Looking for ctypes DLLs
+16167 INFO: Analyzing run-time hooks ...
+16172 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+16174 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+16175 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+16177 INFO: Including run-time hook 'pyi_rth_pywintypes.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+16177 INFO: Including run-time hook 'pyi_rth_pythoncom.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+16177 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+16189 INFO: Creating base_library.zip...
+16205 INFO: Looking for dynamic libraries
+16798 INFO: Extra DLL search directories (AddDllDirectory): []
+16798 INFO: Extra DLL search directories (PATH): []
+17610 INFO: Warnings written to D:\a\obs-optimal\obs-optimal\build\OBS4KOptimizer\warn-OBS4KOptimizer.txt
+17697 INFO: Graph cross-reference written to D:\a\obs-optimal\obs-optimal\build\OBS4KOptimizer\xref-OBS4KOptimizer.html
+17729 INFO: checking PYZ
+17729 INFO: Building PYZ because PYZ-00.toc is non existent
+17729 INFO: Building PYZ (ZlibArchive) D:\a\obs-optimal\obs-optimal\build\OBS4KOptimizer\PYZ-00.pyz
+18583 INFO: Building PYZ (ZlibArchive) D:\a\obs-optimal\obs-optimal\build\OBS4KOptimizer\PYZ-00.pyz completed successfully.
+18609 INFO: checking PKG
+18609 INFO: Building PKG because PKG-00.toc is non existent
+18609 INFO: Building PKG (CArchive) OBS4KOptimizer.pkg
+22960 INFO: Building PKG (CArchive) OBS4KOptimizer.pkg completed successfully.
+22962 INFO: Bootloader C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\run.exe
+22963 INFO: checking EXE
+22963 INFO: Building EXE because EXE-00.toc is non existent
+22963 INFO: Building EXE from EXE-00.toc
+22963 INFO: Copying bootloader EXE to D:\a\obs-optimal\obs-optimal\dist\OBS4KOptimizer.exe
+22963 INFO: Copying icon to EXE
+22965 INFO: Copying 0 resources to EXE
+22965 INFO: Embedding manifest in EXE
+22967 INFO: Appending PKG archive to EXE
+22978 INFO: Fixing EXE headers
+23099 INFO: Building EXE from EXE-00.toc completed successfully.
+23101 INFO: Build complete! The results are available in: D:\a\obs-optimal\obs-optimal\dist
+[4/4] Verificatie van het gegenereerde .exe-bestand...
+PE header OK (MZ), bytes: 22763839
+
+==========================================================
+ Build geslaagd: D:\a\obs-optimal\obs-optimal\dist\OBS4KOptimizer.exe
+ Dubbelklik op OBS4KOptimizer.exe om het dashboard te openen.
+==========================================================
+
