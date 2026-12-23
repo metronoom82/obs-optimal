@@ -1,0 +1,28 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\a\obs-optimal\obs-optimal
+plugins: anyio-4.16.0, platformdirs-4.14.10
+collecting ... collected 7 items
+
+tests/test_stress_1000.py::test_1000x_optimizer_matrix_all_hardware_tiers PASSED [ 14%]
+tests/test_stress_1000.py::test_1000x_audio_routing_bitmasks_and_preservation PASSED [ 28%]
+tests/test_stress_1000.py::test_1000x_obsini_roundtrip_escapes_bom_and_space_free_keys PASSED [ 42%]
+tests/test_stress_1000.py::test_1000x_full_apply_verify_and_rollback_cycles_byte_identical PASSED [ 57%]
+tests/test_stress_1000.py::test_1000x_obs_running_blocks_apply_and_reset_without_changes PASSED [ 71%]
+tests/test_stress_1000.py::test_1000x_atomic_write_bytes_concurrent_integrity PASSED [ 85%]
+tests/test_stress_1000.py::test_1000x_manifest_path_safety_and_allowlist_enforcement PASSED [100%]
+
+- generated xml file: D:\a\obs-optimal\obs-optimal\test_output\stress_1000.xml -
+============================ slowest 10 durations =============================
+23.70s call     tests/test_stress_1000.py::test_1000x_full_apply_verify_and_rollback_cycles_byte_identical
+2.23s call     tests/test_stress_1000.py::test_1000x_manifest_path_safety_and_allowlist_enforcement
+2.04s call     tests/test_stress_1000.py::test_1000x_obs_running_blocks_apply_and_reset_without_changes
+1.40s call     tests/test_stress_1000.py::test_1000x_obsini_roundtrip_escapes_bom_and_space_free_keys
+0.72s call     tests/test_stress_1000.py::test_1000x_atomic_write_bytes_concurrent_integrity
+0.18s call     tests/test_stress_1000.py::test_1000x_optimizer_matrix_all_hardware_tiers
+0.09s call     tests/test_stress_1000.py::test_1000x_audio_routing_bitmasks_and_preservation
+0.04s teardown tests/test_stress_1000.py::test_1000x_manifest_path_safety_and_allowlist_enforcement
+0.01s setup    tests/test_stress_1000.py::test_1000x_full_apply_verify_and_rollback_cycles_byte_identical
+0.01s setup    tests/test_stress_1000.py::test_1000x_optimizer_matrix_all_hardware_tiers
+============================= 7 passed in 30.52s ==============================
