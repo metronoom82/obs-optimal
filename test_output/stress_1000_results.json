@@ -1,0 +1,69 @@
+{
+  "environment": {
+    "platform": "win32",
+    "os_name": "nt",
+    "platform_str": "Windows-2025Server-10.0.26100-SP0",
+    "python": "3.12.10",
+    "machine": "AMD64"
+  },
+  "timestamp_utc": "2026-12-23T02:05:49.653335+00:00",
+  "total_session_seconds": 42.868,
+  "total_main_iterations": 7000,
+  "total_assertions_approx": 137524,
+  "suites": {
+    "test_1000x_optimizer_matrix_all_hardware_tiers": {
+      "iterations": 1000,
+      "checks": 20000,
+      "extra": {},
+      "seconds": 0.283
+    },
+    "test_1000x_audio_routing_bitmasks_and_preservation": {
+      "iterations": 1000,
+      "checks": 35000,
+      "extra": {},
+      "seconds": 0.133
+    },
+    "test_1000x_obsini_roundtrip_escapes_bom_and_space_free_keys": {
+      "iterations": 1000,
+      "checks": 25000,
+      "extra": {},
+      "seconds": 1.963
+    },
+    "test_1000x_full_apply_verify_and_rollback_cycles_byte_identical": {
+      "iterations": 1000,
+      "checks": 45000,
+      "extra": {
+        "single_apply_rollback_cycles": 1000,
+        "double_apply_plus_single_baseline_reset_cycles": 500,
+        "all_returned_byte_identical_sha256": true
+      },
+      "seconds": 33.227
+    },
+    "test_1000x_obs_running_blocks_apply_and_reset_without_changes": {
+      "iterations": 1000,
+      "checks": 6000,
+      "extra": {
+        "blocked_apply_calls": 1000,
+        "blocked_rollback_calls": 1000,
+        "total_blocked_mutations": 2000
+      },
+      "seconds": 3.16
+    },
+    "test_1000x_atomic_write_bytes_concurrent_integrity": {
+      "iterations": 1000,
+      "checks": 1524,
+      "extra": {},
+      "seconds": 1.005
+    },
+    "test_1000x_manifest_path_safety_and_allowlist_enforcement": {
+      "iterations": 1000,
+      "checks": 5000,
+      "extra": {
+        "malicious_manifests_blocked_entirely": 1000,
+        "outside_obs_file_touched_times": 0,
+        "original_files_modified_times": 0
+      },
+      "seconds": 3.049
+    }
+  }
+}
