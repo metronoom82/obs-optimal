@@ -92,7 +92,12 @@ export interface AudioSettings {
   rec_tracks?: number;
   mic_mixers?: number;
   desktop_mixers?: number;
+  discord_mixers?: number;
   channel_setup?: string;
+  /** Instelbare 4-sporen routing (null/afwezig = legacy 3-sporen model). */
+  routing?: RoutingMap | null;
+  filters?: AudioFilterConfig | null;
+  app_capture?: AudioAppCapture | null;
 }
 
 export interface OptimizedSettings {
@@ -134,13 +139,59 @@ export interface RollbackResult {
   error?: string | null;
 }
 
+export type AudioSourceKind = 'mic' | 'game' | 'discord';
+
+/** Per audiosoort de lijst spoor-nummers (1..4) waarheen dat geluid mag. */
+export type RoutingMap = Record<AudioSourceKind, number[]>;
+
+export type AudioFilterPreset = 'uit' | 'standaard' | 'zacht' | 'strak';
+
+export interface AudioFilterSourceValues {
+  gain_db?: number;
+  ratio?: number;
+  threshold_db?: number;
+  attack_time?: number;
+  release_time?: number;
+  output_gain?: number;
+  limiter_db?: number;
+}
+
+export interface AudioFilterConfig {
+  enabled: boolean;
+  preset: AudioFilterPreset;
+  sources: Record<AudioSourceKind, AudioFilterSourceValues>;
+}
+
+export interface AudioAppCapture {
+  discord_enabled: boolean;
+  discord_process: string;
+  game_process: string;
+}
+
 export interface AudioPreferences {
   include_mix: boolean;
   track_names: string[];
+  /** null = legacy 3-sporen model; object = instelbare 4-sporen routing. */
+  routing?: RoutingMap | null;
+  filters?: AudioFilterConfig | null;
+  app_capture?: AudioAppCapture | null;
 }
 
 export interface AudioSaveResponse extends AudioPreferences {
   success: boolean;
+  rec_tracks?: number;
+  num_tracks?: number;
+}
+
+/** Range-configatie per filterveld (min/max/stap), rechtstreeks uit de backend. */
+export type AudioFilterRanges = Record<string, { min: number; max: number; step: number }>;
+
+/** Preset-waardentabel per audiosoort (backend-constanten, UI hoeft ze niet te dupliceren). */
+export type AudioFilterPresets = Record<string, Record<AudioSourceKind, AudioFilterSourceValues>>;
+
+export interface AudioConfigResponse extends AudioPreferences {
+  filter_presets?: AudioFilterPresets;
+  filter_ranges?: AudioFilterRanges;
 }
 
 export interface ApiStatus {

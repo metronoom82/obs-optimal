@@ -218,6 +218,7 @@ def step_audio_guide() -> None:
     guide = audio_setup.generate_audio_routing_guide(
         track_names=prefs.get("track_names"),
         include_mix=bool(prefs.get("include_mix", True)),
+        prefs=prefs,
     )
     print(guide)
 

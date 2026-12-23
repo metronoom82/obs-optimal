@@ -39,6 +39,13 @@ from .audio_setup import (
 from .constants import (
     APP_NAME,
     APP_VERSION,
+    DESKTOP_GLOBAL_KEYS,
+    DESKTOP_SOURCE_IDS,
+    DISCORD_SOURCE_NAME,
+    FILTER_NAME_SUFFIX,
+    GAME_SOURCE_NAME,
+    MIC_GLOBAL_KEYS,
+    MIC_SOURCE_IDS,
     OBS_BASIC_INI,
     OBS_RECORD_ENCODER_JSON,
     TARGET_PROFILE_NAME,
@@ -563,14 +570,22 @@ def apply_all_settings(
         "success": True,
         "message": f"basic.ini en recordEncoder.json geschreven in {profile_dir} (opgenomen opname-engine: {settings['output']['obs_encoder']}).",
     })
+    scene_msg = (
+        f"'{scene_file.name}' aangemaakt met {routing_stats['mic_sources']} microfoon-bron(nen) op mixers="
+        f"{routing_stats['mic_mixers']} en {routing_stats['desktop_sources']} game/bureaublad-bron(nen) op mixers="
+        f"{routing_stats['desktop_mixers']}. RecTracks={audio_cfg['rec_tracks']}."
+    )
+    if routing_stats.get("model") == "routing":
+        scene_msg += (
+            f" Discord-bronnen: {routing_stats.get('discord_sources', 0)} op mixers="
+            f"{routing_stats.get('discord_mixers', 0)}; App-capture bron(nen) toegevoegd:"
+            f" {routing_stats.get('app_capture_created', 0)};"
+            f" filterketens geplaatst op {routing_stats.get('filters_attached', 0)} bron(nen)."
+        )
     steps.append({
         "name": "Scene-collectie kopiëren en audio routeren",
         "success": True,
-        "message": (
-            f"'{scene_file.name}' aangemaakt met {routing_stats['mic_sources']} microfoon-bron(nen) op mixers="
-            f"{routing_stats['mic_mixers']} en {routing_stats['desktop_sources']} systeemgeluid-bron(nen) op mixers="
-            f"{routing_stats['desktop_mixers']}. RecTracks={audio_cfg['rec_tracks']}."
-        ),
+        "message": scene_msg,
     })
     steps.append({
         "name": "Profiel en scene-collectie activeren",
@@ -656,6 +671,84 @@ def _clean_record_encoder_dict(data: Dict[str, Any], obs_encoder_id: str) -> Dic
         out.pop("profile", None)
 
     return out
+
+
+def _iter_scene_source_objects(scene_data: Dict[str, Any]):
+    """Yield elk bron-object in een scene-collectie (top-level lijsten + geneste 'sources')."""
+    for key in ("sources", "scenes"):
+        arr = scene_data.get(key)
+        if not isinstance(arr, list):
+            continue
+        stack: List[Any] = list(arr)
+        while stack:
+            item = stack.pop(0)
+            if not isinstance(item, dict):
+                continue
+            yield item
+            nested = item.get("sources")
+            if isinstance(nested, list):
+                stack.extend(nested)
+
+
+def _verify_routing_in_scene(scene_data: Dict[str, Any], aud_cfg: Dict[str, Any]) -> List[str]:
+    """Controleer of de geschreven scene-kopie de verwachte app-capture bronnen en filters bevat."""
+    errors: List[str] = []
+    app_capture = aud_cfg.get("app_capture") or {}
+    filter_cfg = aud_cfg.get("filters")
+    filters_on = bool(
+        filter_cfg and filter_cfg.get("enabled") and filter_cfg.get("preset") != "uit"
+    )
+
+    def scan_filters(fl: Any) -> Tuple[bool, bool]:
+        """Geef (onze_filter_aanwezig, gain_aanwezig) voor een filters-array."""
+        ours = False
+        gain = False
+        if isinstance(fl, list):
+            for f in fl:
+                if not isinstance(f, dict):
+                    continue
+                fname = str(f.get("name", ""))
+                if fname.endswith(FILTER_NAME_SUFFIX):
+                    ours = True
+                if fname == f"Gain{FILTER_NAME_SUFFIX}":
+                    gain = True
+        return ours, gain
+
+    names: set = set()
+    our_filter_found = False
+    audio_source_seen = False
+    app_missing_filters: List[str] = []
+
+    for src in _iter_scene_source_objects(scene_data):
+        sname = str(src.get("name", ""))
+        sid = str(src.get("id", ""))
+        names.add(sname)
+        if sid in MIC_SOURCE_IDS or sid in DESKTOP_SOURCE_IDS:
+            audio_source_seen = True
+        src_ours, src_gain = scan_filters(src.get("filters"))
+        our_filter_found = our_filter_found or src_ours
+        if sname in (DISCORD_SOURCE_NAME, GAME_SOURCE_NAME) and filters_on and not src_gain:
+            app_missing_filters.append(sname)
+
+    for key in MIC_GLOBAL_KEYS + DESKTOP_GLOBAL_KEYS:
+        obj = scene_data.get(key)
+        if isinstance(obj, dict):
+            audio_source_seen = True
+            glob_ours, _ = scan_filters(obj.get("filters"))
+            our_filter_found = our_filter_found or glob_ours
+
+    if app_capture.get("discord_enabled") and app_capture.get("discord_process"):
+        if DISCORD_SOURCE_NAME not in names:
+            errors.append(f"Discord app-capture bron '{DISCORD_SOURCE_NAME}' ontbreekt in de scene-kopie")
+    if app_capture.get("game_process") and GAME_SOURCE_NAME not in names:
+        errors.append(f"Spel app-capture bron '{GAME_SOURCE_NAME}' ontbreekt in de scene-kopie")
+
+    for missing in app_missing_filters:
+        errors.append(f"Filterketen (OBS4KOptimizer) ontbreekt op app-capture bron '{missing}'")
+    if filters_on and audio_source_seen and not our_filter_found and not app_missing_filters:
+        errors.append("Filterketens (OBS4KOptimizer) ontbreken op alle audio-bronnen in de scene-kopie")
+
+    return errors
 
 
 def verify_config(
@@ -749,6 +842,16 @@ def verify_config(
         aud_cfg = build_audio_settings(base=settings.get("audio") if isinstance(settings.get("audio"), dict) else {})
         if str(ini.get("AdvOut", "RecTracks")) != str(int(aud_cfg["rec_tracks"])):
             errors.append(f"basic.ini RecTracks is {ini.get('AdvOut', 'RecTracks')} i.p.v. {int(aud_cfg['rec_tracks'])}")
+
+        if aud_cfg.get("routing") is not None and scene_file.is_file():
+            try:
+                scene_data = json.loads(scene_file.read_text(encoding="utf-8-sig"))
+                if isinstance(scene_data, dict):
+                    errors.extend(_verify_routing_in_scene(scene_data, aud_cfg))
+                else:
+                    errors.append("Scene-kopie is geen JSON-object")
+            except Exception as e:
+                errors.append(f"Scene-kopie kon niet gecontroleerd worden: {e}")
 
     return len(errors) == 0, errors
 
