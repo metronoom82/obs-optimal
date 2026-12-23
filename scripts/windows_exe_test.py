@@ -544,8 +544,11 @@ def main() -> int:
         # 3. Dubbelklik-simulatie (geen argumenten -> poort 8090!) vanuit lege cwd
         # =====================================================================
         assert wait_port_free(8090, timeout=10), "Poort 8090 was bezet op de CI-runner voor de dubbelklik-test!"
+        # Deze ene start test de dubbelklik-feature (venster openen) -> OBS4K_NO_BROWSER MOET uit.
+        env_dc = dict(base_env)
+        env_dc.pop("OBS4K_NO_BROWSER", None)
         dc_proc, dc_log, dc_base = start_server(
-            exe_standalone, 8090, base_env, work_root / "empty_cwd", logs_dir, "dubbelklik_8090", double_click=True
+            exe_standalone, 8090, env_dc, work_root / "empty_cwd", logs_dir, "dubbelklik_8090", double_click=True
         )
         st_code, st_body, _ = http_call(dc_base, "GET", "/api/status")
         record("Dubbelklik (0 args -> 8090)", "/api/status antwoordt op http://127.0.0.1:8090/api/status met juiste naam en obs_running=False",
@@ -570,6 +573,60 @@ def main() -> int:
         ok404 = code404 == 404 and "application/json" in ctype404.lower() and isinstance(body404, dict)
         record("Dubbelklik API 404", "Onbekend /api/... pad geeft 404 JSON (niet index.html!)", ok404, f"HTTP {code404}, ctype={ctype404}")
 
+        # Nieuwe feature: dubbelklik opent een los Edge-app-venster (msedge --app=...:8090),
+        # NIET een gewone browsertab. Gescheiden profiel (--user-data-dir) zodat het proces
+        # met de --app-argumenten zichtbaar blijft en het eigen Edge-profiel onaangeroerd blijft.
+        ps_probe = (
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedge.exe' "
+            "-and $_.CommandLine -like '*--app=http://127.0.0.1:8090*' } | ForEach-Object { $_.ProcessId }"
+        )
+        edge_pids: List[str] = []
+        edge_deadline = time.monotonic() + 30.0
+        while time.monotonic() < edge_deadline:
+            try:
+                pr = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_probe],
+                    capture_output=True, text=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                edge_pids = [ln.strip() for ln in (pr.stdout or "").splitlines() if ln.strip().isdigit()]
+                if edge_pids:
+                    break
+            except Exception:
+                pass
+            time.sleep(1.0)
+        edge_detail = f"gevonden msedge pid's met --app-URL: {edge_pids}"
+        if not edge_pids:
+            # Diagnostiek voor de volgende run: laat álle msedge-commando's zien (max 5, afgekapt).
+            try:
+                ps_all = (
+                    "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedge.exe' } | "
+                    "ForEach-Object { $_.CommandLine }"
+                )
+                pr_all = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_all],
+                    capture_output=True, text=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                all_cmds = [ln.strip()[:300] for ln in (pr_all.stdout or "").splitlines() if ln.strip()][:5]
+                edge_detail += f"; alle msedge-commando's: {all_cmds}"
+            except Exception as e:
+                edge_detail += f"; diagnostiek mislukt: {e}"
+        record("Dubbelklik venster", "Dubbelklik opent het dashboard in een los Edge-app-venster (msedge --app=... :8090) i.p.v. een browsertab",
+               bool(edge_pids), edge_detail)
+
+        # Ruim het test-venster weer op (best-effort; eigen testproces, geen taakbeheer-functies)
+        if edge_pids:
+            try:
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     "Stop-Process -Id " + ",".join(edge_pids) + " -Force -ErrorAction SilentlyContinue"],
+                    capture_output=True, text=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception:
+                pass
+
         close_own_process(dc_proc, "dubbelklik server op 8090")
         record("Dubbelklik opruimen", "Poort 8090 komt weer vrij na sluiten van ons eigen testproces", wait_port_free(8090, timeout=45), "")
 
@@ -580,7 +637,8 @@ def main() -> int:
         srv_proc, srv_log, base = start_server(exe_standalone, srv_port, base_env, work_root / "empty_cwd", logs_dir, "main_api")
 
         # Hergebruik: 2e instantie op dezelfde poort moet exit 0 geven en 1e blijft draaien
-        code2, out2, dt2 = run_cli(exe_standalone, ["--serve", "--port", str(srv_port)], base_env, work_root / "empty_cwd", timeout=120.0)
+        # (--no-browser: op de CI-runner mag dit geen extra Edge-venster openen)
+        code2, out2, dt2 = run_cli(exe_standalone, ["--serve", "--port", str(srv_port), "--no-browser"], base_env, work_root / "empty_cwd", timeout=120.0)
         still_ok, _, _ = http_call(base, "GET", "/api/status")
         record("Poortgedrag", "2e instantie op eigen draaiend dashboardpoort hergebruikt de 1e en stopt met exit 0 (geen Traceback)",
                code2 == 0 and "Traceback" not in out2 and still_ok == 200,

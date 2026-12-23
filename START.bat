@@ -13,12 +13,12 @@ echo  OBS 4K Optimizer - Webdashboard (http://127.0.0.1:8090)
 echo ==========================================================
 echo.
 
-REM 1. Draait ONZE server al? Dan direct de browser openen (niets extra starten).
+REM 1. Draait ONZE server al? Dan direct het dashboard-venster openen (niets extra starten).
 powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-RestMethod -Uri '%APP_URL%/api/status' -TimeoutSec 2; if ($r.name -eq 'OBS 4K Optimizer') { exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
 if not errorlevel 1 (
     echo De OBS 4K Optimizer-server draait al op %APP_URL%
-    echo De bestaande server wordt hergebruikt; browser wordt geopend...
-    start "" "%APP_URL%"
+    echo De bestaande server wordt hergebruikt; het dashboard-venster wordt geopend...
+    call :open_dashboard
     timeout /t 2 /nobreak >nul
     exit /b 0
 )
@@ -82,7 +82,21 @@ timeout /t 1 /nobreak >nul
 goto poll_loop
 
 :server_ready
-echo Server is klaar! Browser wordt nu geopend: %APP_URL%
-start "" "%APP_URL%"
+echo Server is klaar! Dashboard-venster wordt nu geopend: %APP_URL%
+call :open_dashboard
 endlocal
 exit /b 0
+
+REM Open het dashboard in een los Windows Edge-venster (msedge --app=).
+REM Val terug op de default browser als Edge niet gevonden wordt.
+:open_dashboard
+if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" (
+    start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=%APP_URL% --window-size=1440,960 --user-data-dir="%LOCALAPPDATA%\OBS4KOptimizer\edge-venster"
+    goto :eof
+)
+if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" (
+    start "" "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" --app=%APP_URL% --window-size=1440,960 --user-data-dir="%LOCALAPPDATA%\OBS4KOptimizer\edge-venster"
+    goto :eof
+)
+start "" "%APP_URL%"
+goto :eof

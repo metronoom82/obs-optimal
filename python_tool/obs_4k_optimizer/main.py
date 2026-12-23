@@ -346,7 +346,12 @@ def parse_arguments(argv: Optional[list] = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-browser",
         action="store_true",
-        help="Open de browser niet automatisch bij --serve (ook via omgevingsvariabele OBS4K_NO_BROWSER=1)",
+        help="Open het dashboard-venster of de browser niet automatisch bij --serve (ook via omgevingsvariabele OBS4K_NO_BROWSER=1)",
+    )
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Open het dashboard in de default browser in plaats van een los Edge-venster (bij --serve)",
     )
     parser.add_argument("--verbose", "-V", action="store_true", help="Uitgebreide debug-logging")
     parser.add_argument("--log-dir", type=Path, default=None, help="Map waar logbestanden worden weggeschreven")
@@ -388,16 +393,80 @@ def _is_tcp_port_busy(port: int) -> bool:
         return False
 
 
-def run_web_server(args: argparse.Namespace) -> int:
-    """Start het webdashboard met nette meldingen bij poortbezetting en optionele auto-browser."""
+def _find_edge_executable() -> Optional[str]:
+    """Zoek msedge.exe (alleen Windows) voor het openen van een los dashboard-venster."""
+    if sys.platform != "win32":
+        return None
+    import shutil
+
+    which = shutil.which("msedge") or shutil.which("msedge.exe")
+    if which:
+        return which
+    for env_key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(env_key)
+        if not base:
+            continue
+        candidate = str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def open_dashboard(url: str, prefer_window: bool = True) -> str:
+    """Open het dashboard in een los Windows Edge-venster (`msedge --app=`), of in de default browser.
+
+    Het Edge-venster krijgt een eigen tijdelijk profiel (`--user-data-dir`) zodat:
+    - de venster-/opstart-argumenten zichtbaar blijven voor tests en processbeheer,
+    - je eigen Edge-profiel en sessie niet aangeraakt worden.
+
+    Geeft "venster" of "browser" terug zodat de aanroeper kan loggen wat er gebeurde.
+    """
+    if prefer_window:
+        edge = _find_edge_executable()
+        if edge:
+            try:
+                import subprocess
+                import tempfile
+
+                profile_dir = str(Path(tempfile.gettempdir()) / "obs4k_optimizer_venster")
+                subprocess.Popen(
+                    [
+                        edge,
+                        f"--app={url}",
+                        f"--user-data-dir={profile_dir}",
+                        "--window-size=1440,960",
+                        "--no-first-run",
+                        "--disable-session-crashed-bubble",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200),
+                )
+                return "venster"
+            except Exception as e:
+                get_logger().debug("Edge-venster openen mislukt (%s); val terug op browser", e)
+
     import webbrowser
 
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+    return "browser"
+
+
+def run_web_server(args: argparse.Namespace) -> int:
+    """Start het webdashboard met nette meldingen bij poortbezetting en optionele auto-venster."""
     if args.port < 1 or args.port > 65535:
         print_error(f"Ongeldige poortnummer: {args.port}. Kies een poort tussen 1 en 65535.")
         return 2
 
     env_no_browser = os.environ.get("OBS4K_NO_BROWSER", "").strip().lower() in ("1", "true", "yes")
     no_browser = bool(getattr(args, "no_browser", False)) or env_no_browser
+    prefer_window = not bool(getattr(args, "browser", False))
     open_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{open_host}:{args.port}"
 
@@ -405,12 +474,10 @@ def run_web_server(args: argparse.Namespace) -> int:
     if args.host in ("127.0.0.1", "localhost", "0.0.0.0", "::"):
         existing = _probe_local_status(args.port, timeout=1.5)
         if isinstance(existing, dict) and existing.get("name") == APP_NAME:
-            print_info(f"Het dashboard van {APP_NAME} draait al op {url}. Browser wordt geopend indien gewenst.")
+            print_info(f"Het dashboard van {APP_NAME} draait al op {url}. Venster wordt geopend indien gewenst.")
             if not no_browser:
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
+                opened = open_dashboard(url, prefer_window=prefer_window)
+                print_info(f"Dashboard geopend als {opened}: {url}")
             return 0
         if existing is not None or _is_tcp_port_busy(args.port):
             print_error(
@@ -424,7 +491,7 @@ def run_web_server(args: argparse.Namespace) -> int:
 
     print_welcome()
     print_info(f"Webdashboard starten op {url}")
-    print_info(f"Open de browser op: {url}")
+    print_info(f"Dashboard openen (Edge-venster of browser): {url}")
     print_info("Laat dit venster open zolang je het dashboard gebruikt. Stoppen kan met Ctrl+C of dit venster sluiten.")
     print_info("Deze tool sluit OBS Studio nooit zelf af en herstart OBS nooit.")
 
@@ -436,14 +503,15 @@ def run_web_server(args: argparse.Namespace) -> int:
             st = _probe_local_status(args.port, timeout=0.8)
             if isinstance(st, dict) and st.get("name") == APP_NAME:
                 try:
-                    webbrowser.open(url)
+                    opened = open_dashboard(url, prefer_window=prefer_window)
+                    get_logger().info("Dashboard geopend als %s: %s", opened, url)
                 except Exception as e:
-                    log.debug("Automatisch openen van browser mislukt: %s", e)
+                    get_logger().debug("Automatisch openen van dashboard mislukt: %s", e)
                 return
             time.sleep(0.4)
 
     if not no_browser:
-        t = threading.Thread(target=_open_browser_once_ready, name="open-dashboard-browser", daemon=True)
+        t = threading.Thread(target=_open_browser_once_ready, name="open-dashboard-window", daemon=True)
         t.start()
 
     try:

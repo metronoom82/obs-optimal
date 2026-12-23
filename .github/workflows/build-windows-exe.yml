@@ -3,7 +3,7 @@ name: Build & Test Windows .exe (1000x)
 on:
   push:
     branches:
-      - arena/3e4ca271-obs-optimal
+      - arena/e8144fdf-obs-optimal
   workflow_dispatch:
 
 permissions:
@@ -24,10 +24,10 @@ jobs:
       PYTHONUTF8: "1"
 
     steps:
-      - name: Code uitchecken (alleen branch arena/3e4ca271-obs-optimal)
+      - name: Code uitchecken (alleen branch arena/e8144fdf-obs-optimal)
         uses: actions/checkout@v4
         with:
-          ref: arena/3e4ca271-obs-optimal
+          ref: arena/e8144fdf-obs-optimal
 
       - name: Python 3.12 installeren
         uses: actions/setup-python@v5
@@ -156,4 +156,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="obs4k-win-r${{ github.run_number }}-a${{ github.run_attempt }}"
-          gh release create "$tag" "dist/OBS4KOptimizer.exe" "test_output/windows_exe_test_report.txt" "test_output/windows_exe_test_results.json" "test_output/stress_1000_results.json" --target "${{ github.sha }}" --title "OBS 4K Optimizer Windows .exe (1000x getest) - run ${{ github.run_number }}" --notes "Automatisch gebouwd en massaal getest op GitHub Actions windows-latest voor branch arena/3e4ca271-obs-optimal (commit ${{ github.sha }}). Dubbelklik OBS4KOptimizer.exe en het Nederlandse dashboard opent op http://127.0.0.1:8090"
+          gh release create "$tag" "dist/OBS4KOptimizer.exe" "test_output/windows_exe_test_report.txt" "test_output/windows_exe_test_results.json" "test_output/stress_1000_results.json" --target "${{ github.sha }}" --title "OBS 4K Optimizer Windows .exe (1000x getest) - run ${{ github.run_number }}" --notes "Automatisch gebouwd en massaal getest op GitHub Actions windows-latest voor branch arena/e8144fdf-obs-optimal (commit ${{ github.sha }}). Dubbelklik OBS4KOptimizer.exe en het Nederlandse dashboard opent in een los Windows-venster op http://127.0.0.1:8090"
